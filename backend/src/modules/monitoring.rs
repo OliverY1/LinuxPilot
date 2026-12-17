@@ -2,6 +2,8 @@ use crate::{app::AppState, database::now};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use sysinfo::{Components, Disks, Networks, System};
+pub const MAX_STORED_METRICS: usize = 2000;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Metrics {
     pub timestamp: i64,
@@ -22,6 +24,51 @@ pub struct Metrics {
     pub disks: Vec<Disk>,
     pub networks: Vec<Network>,
     pub temperatures: Vec<Temperature>,
+}
+impl Metrics {
+    /// Compact snapshot for SQLite `metrics` history storage.
+    ///
+    /// Drops static host metadata and uncharted per-device arrays, and sums
+    /// network throughput into a single `"total"` entry so `/metrics/history`
+    /// keeps full schema compatibility at ~10x smaller storage per row.
+    pub fn compact_for_history(&self) -> Self {
+        let rx: f64 = self.networks.iter().map(|n| n.received_per_second).sum();
+        let tx: f64 = self.networks.iter().map(|n| n.transmitted_per_second).sum();
+        let rx_total: u64 = self.networks.iter().map(|n| n.received_total).sum();
+        let tx_total: u64 = self.networks.iter().map(|n| n.transmitted_total).sum();
+        let networks = if self.networks.is_empty() {
+            Vec::new()
+        } else {
+            vec![Network {
+                name: "total".into(),
+                received_per_second: rx,
+                transmitted_per_second: tx,
+                mac: String::new(),
+                received_total: rx_total,
+                transmitted_total: tx_total,
+            }]
+        };
+        Self {
+            timestamp: self.timestamp,
+            hostname: String::new(),
+            os: String::new(),
+            kernel: String::new(),
+            architecture: String::new(),
+            cpu_model: String::new(),
+            cpu_percent: self.cpu_percent,
+            cores: Vec::new(),
+            memory_used: self.memory_used,
+            memory_total: self.memory_total,
+            swap_used: self.swap_used,
+            swap_total: self.swap_total,
+            uptime: self.uptime,
+            load: self.load,
+            process_count: self.process_count,
+            disks: Vec::new(),
+            networks,
+            temperatures: Vec::new(),
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Disk {
@@ -231,7 +278,7 @@ pub fn start(s: AppState) {
             *s.metrics.write().await = Some(m.clone());
             *s.processes.write().await = p;
             let _ = s.metrics_tx.send(m.clone());
-            if let Ok(payload) = serde_json::to_string(&m)
+            if let Ok(payload) = serde_json::to_string(&m.compact_for_history())
                 && let Err(e) = sqlx::query("INSERT OR REPLACE INTO metrics VALUES(?,?)")
                     .bind(m.timestamp)
                     .bind(payload)
@@ -249,6 +296,12 @@ pub fn start(s: AppState) {
                     .bind(cutoff)
                     .execute(&s.db)
                     .await;
+                let _ = sqlx::query(
+                    "DELETE FROM metrics WHERE timestamp NOT IN (SELECT timestamp FROM metrics ORDER BY timestamp DESC LIMIT ?)",
+                )
+                .bind(MAX_STORED_METRICS as i64)
+                .execute(&s.db)
+                .await;
                 let _ = sqlx::query("DELETE FROM sessions WHERE expires_at<?")
                     .bind(now())
                     .execute(&s.db)
@@ -256,6 +309,9 @@ pub fn start(s: AppState) {
                 let _ = crate::database::prune_audit(&s.db, now() - 90 * 86400).await;
                 let _ = sqlx::query("DELETE FROM operation_jobs WHERE created_at<?")
                     .bind(now() - 90 * 86400)
+                    .execute(&s.db)
+                    .await;
+                let _ = sqlx::query("PRAGMA incremental_vacuum(64)")
                     .execute(&s.db)
                     .await;
             }
@@ -302,5 +358,67 @@ mod tests {
         ]);
         let mounts: Vec<&str> = kept.iter().map(|d| d.mount.as_str()).collect();
         assert_eq!(mounts, vec!["/", "/data", "/home", "/boot/efi"]);
+    }
+
+    #[test]
+    fn compact_history_preserves_charted_fields_and_shrinks_payload() {
+        let full = super::Metrics {
+            timestamp: 1_765_000_000,
+            hostname: "prod-server-01".into(),
+            os: "Ubuntu 24.04.2 LTS".into(),
+            kernel: "6.8.0-49-generic".into(),
+            architecture: "x86_64".into(),
+            cpu_model: "AMD EPYC 7543P 32-Core Processor".into(),
+            cpu_percent: 42.5,
+            cores: vec![10.0; 16],
+            memory_used: 4_000_000_000,
+            memory_total: 16_000_000_000,
+            swap_used: 0,
+            swap_total: 2_000_000_000,
+            uptime: 123_456,
+            load: [1.25, 0.95, 0.7],
+            process_count: 210,
+            disks: vec![disk("/dev/sda2", "/", "ext4", 500_000_000_000)],
+            networks: vec![
+                super::Network {
+                    name: "eth0".into(),
+                    received_per_second: 1200.5,
+                    transmitted_per_second: 300.25,
+                    mac: "aa:bb:cc:dd:ee:ff".into(),
+                    received_total: 1000,
+                    transmitted_total: 2000,
+                },
+                super::Network {
+                    name: "docker0".into(),
+                    received_per_second: 50.0,
+                    transmitted_per_second: 25.0,
+                    mac: "02:42:ac:11:00:01".into(),
+                    received_total: 500,
+                    transmitted_total: 600,
+                },
+            ],
+            temperatures: vec![super::Temperature {
+                label: "k10temp Tctl".into(),
+                celsius: Some(48.5),
+            }],
+        };
+        let compact = full.compact_for_history();
+        assert_eq!(compact.timestamp, full.timestamp);
+        assert_eq!(compact.cpu_percent, 42.5);
+        assert_eq!(compact.memory_used, full.memory_used);
+        assert_eq!(compact.memory_total, full.memory_total);
+        assert_eq!(compact.load, full.load);
+        assert_eq!(compact.networks.len(), 1);
+        assert_eq!(compact.networks[0].received_per_second, 1250.5);
+        assert_eq!(compact.networks[0].transmitted_per_second, 325.25);
+        assert!(compact.disks.is_empty());
+        assert!(compact.temperatures.is_empty());
+        assert!(compact.cores.is_empty());
+        let json = serde_json::to_string(&compact).unwrap();
+        assert!(
+            json.len() < 512,
+            "compact payload too large: {} bytes",
+            json.len()
+        );
     }
 }

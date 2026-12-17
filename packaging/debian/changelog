@@ -1,3 +1,14 @@
+linuxpilot (0.17.1) unstable; urgency=medium
+
+  * Store compact metrics history snapshots capped at 2,000 rows with
+    SQLite INCREMENTAL auto_vacuum, cache/WAL bounds and automatic startup
+    compaction (shrinking 7-day DB footprint by >99%).
+  * Optimize Rust release profile (opt-level=z, fat LTO, codegen-units=1,
+    panic=abort), narrow tokio features, omit README screenshots from
+    installed docs and use xz compression in .deb packaging.
+
+ -- Oliver Youness <OliverY1@users.noreply.github.com>  Thu, 17 Dec 2026 19:40:00 +0100
+
 linuxpilot (0.17.0) unstable; urgency=medium
 
   * Add `linuxpilot backup` (online SQLite VACUUM INTO, mode 0600, SHA-256

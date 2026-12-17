@@ -902,7 +902,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linuxpilot"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "linuxpilot-helper"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "anyhow",
  "cap-std",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "linuxpilot-shared"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1810,7 +1810,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

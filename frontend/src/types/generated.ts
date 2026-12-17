@@ -1,5 +1,5 @@
 /* eslint-disable */
-// AUTO-GENERATED from docs/openapi.json (LinuxPilot API 0.17.0).
+// AUTO-GENERATED from docs/openapi.json (LinuxPilot API 0.17.1).
 // Do not edit by hand; run `python3 scripts/generate-contracts.py`.
 
 export interface HealthzResponse {

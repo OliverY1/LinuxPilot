@@ -22,6 +22,7 @@ install -m 0644 packaging/pam/linuxpilot "$pilot_stage/etc/pam.d/linuxpilot"
 install -m 0644 packaging/helper.toml.example "$pilot_stage/usr/share/linuxpilot/"
 install -m 0644 packaging/*.service "$pilot_stage/lib/systemd/system/"
 cp -r docs "$pilot_stage/usr/share/doc/linuxpilot/"
+rm -rf "$pilot_stage/usr/share/doc/linuxpilot/docs/screenshots"
 find "$pilot_stage/usr/share/doc/linuxpilot/docs" -type d -exec chmod 0755 {} +
 find "$pilot_stage/usr/share/doc/linuxpilot/docs" -type f -exec chmod 0644 {} +
 install -m 0644 README.md LICENSE SECURITY.md CONTRIBUTING.md IMPLEMENTATION_STATUS.md IMPLEMENTATION_PLAN.md "$pilot_stage/usr/share/doc/linuxpilot/"
@@ -42,12 +43,14 @@ mkdir -p "$pilot_stage/debian"
 printf 'Source: linuxpilot\nSection: admin\nPriority: optional\nMaintainer: %s\n\nPackage: linuxpilot\nArchitecture: any\nDescription: Local Linux administration\n' "$pilot_maintainer" > "$pilot_stage/debian/control"
 pilot_libs=$(cd "$pilot_stage" && dpkg-shlibdeps --ignore-missing-info -O -eusr/bin/linuxpilot -eusr/libexec/linuxpilot/linuxpilot-helper | sed -n 's/^shlibs:Depends=//p')
 rm -r "$pilot_stage/debian"
+pilot_installed_kb=$(du -sk --exclude="$pilot_stage/DEBIAN" "$pilot_stage" | awk '{print $1}')
 cat > "$pilot_stage/DEBIAN/control" <<CONTROL
 Package: linuxpilot
 Version: $pilot_version
 Section: admin
 Priority: optional
 Architecture: $pilot_arch
+Installed-Size: $pilot_installed_kb
 Maintainer: $pilot_maintainer
 Homepage: https://github.com/OliverY1/LinuxPilot
 Depends: $pilot_libs, adduser, passwd, libpam-runtime, libpam-modules, systemd (>= 249), iproute2
@@ -65,5 +68,5 @@ if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
     find "$pilot_stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 fi
 pilot_out="target/packages/linuxpilot_${pilot_version}_${pilot_arch}.deb"
-dpkg-deb --root-owner-group --build "$pilot_stage" "$pilot_out"
+dpkg-deb -Zxz --root-owner-group --build "$pilot_stage" "$pilot_out"
 sha256sum "$pilot_out"

@@ -33,6 +33,8 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
+        .pragma("cache_size", "-2000")
+        .pragma("journal_size_limit", "4194304")
         .busy_timeout(std::time::Duration::from_secs(5));
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
@@ -42,7 +44,74 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .await?
         .run(&pool)
         .await?;
+    compact_and_configure_vacuum(&pool).await?;
     Ok(pool)
+}
+
+async fn compact_and_configure_vacuum(pool: &SqlitePool) -> anyhow::Result<()> {
+    use crate::modules::monitoring::{MAX_STORED_METRICS, Metrics};
+
+    let deleted = sqlx::query(
+        "DELETE FROM metrics WHERE timestamp NOT IN (SELECT timestamp FROM metrics ORDER BY timestamp DESC LIMIT ?)",
+    )
+    .bind(MAX_STORED_METRICS as i64)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    // Compact any verbose pre-0.17.1 metrics snapshots still in the retained window.
+    let verbose_rows =
+        sqlx::query("SELECT timestamp, payload FROM metrics WHERE LENGTH(payload) > 512")
+            .fetch_all(pool)
+            .await?;
+    let mut compacted = 0u64;
+    if !verbose_rows.is_empty() {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        for row in verbose_rows {
+            let ts: i64 = row.get("timestamp");
+            let payload: String = row.get("payload");
+            if let Ok(full) = serde_json::from_str::<Metrics>(&payload)
+                && let Ok(small) = serde_json::to_string(&full.compact_for_history())
+                && small.len() < payload.len()
+            {
+                sqlx::query("UPDATE metrics SET payload=? WHERE timestamp=?")
+                    .bind(small)
+                    .bind(ts)
+                    .execute(&mut *tx)
+                    .await?;
+                compacted += 1;
+            }
+        }
+        tx.commit().await?;
+    }
+
+    let mut conn = pool.acquire().await?;
+    let auto_vacuum: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+        .fetch_one(&mut *conn)
+        .await?;
+    let freelist: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+        .fetch_one(&mut *conn)
+        .await?;
+    if auto_vacuum != 2 || freelist > 256 || deleted > 0 || compacted > 0 {
+        if auto_vacuum != 2 {
+            sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("VACUUM").execute(&mut *conn).await?;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut *conn)
+            .await?;
+        if deleted > 0 || compacted > 0 || freelist > 256 {
+            tracing::info!(
+                deleted_metrics = deleted,
+                compacted_metrics = compacted,
+                reclaimed_pages = freelist,
+                "compacted SQLite database and enabled incremental auto_vacuum"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Canonical SHA-256 chain hash over an audit event's fields and predecessor hash.
@@ -643,5 +712,57 @@ mod tests {
         let v = verify_audit_chain(&pool).await.unwrap();
         assert!(v.valid, "chain must stay intact: {v:?}");
         assert_eq!(v.chained_entries, 40);
+    }
+
+    #[tokio::test]
+    async fn startup_compacts_verbose_metrics_and_enables_incremental_vacuum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("compact.db");
+        let pool = open(&path).await.unwrap();
+
+        let verbose = serde_json::to_string(&crate::modules::monitoring::Metrics {
+            timestamp: 1,
+            hostname: "host-a".repeat(20),
+            os: "Ubuntu 24.04 LTS".repeat(10),
+            cpu_model: "CPU Model".repeat(20),
+            cpu_percent: 25.0,
+            memory_used: 1024,
+            memory_total: 4096,
+            cores: vec![12.0; 16],
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(verbose.len() > 512);
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        for ts in 1..=2100i64 {
+            sqlx::query("INSERT INTO metrics(timestamp,payload) VALUES(?,?)")
+                .bind(ts)
+                .bind(&verbose)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        pool.close().await;
+
+        let reopened = open(&path).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metrics")
+            .fetch_one(&reopened)
+            .await
+            .unwrap();
+        assert_eq!(count, crate::modules::monitoring::MAX_STORED_METRICS as i64);
+
+        let max_len: i64 = sqlx::query_scalar("SELECT MAX(LENGTH(payload)) FROM metrics")
+            .fetch_one(&reopened)
+            .await
+            .unwrap();
+        assert!(max_len < 400, "expected compacted payload, got {max_len}");
+
+        let auto_vacuum: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .fetch_one(&reopened)
+            .await
+            .unwrap();
+        assert_eq!(auto_vacuum, 2, "auto_vacuum should be INCREMENTAL (2)");
     }
 }
