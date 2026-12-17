@@ -22,7 +22,9 @@ operation and remains future work.
   into the web UI (`package-lock.json`, no dev packages), with each package's
   licence text. The build stops if a licence is missing or not on the reviewed
   allowlist in that script; review a new licence before adding it there.
-- Run `lintian` on the package; it should report no errors.
+- Run `scripts/verify-deb.sh` on the built package; it enforces `lintian --fail-on error`,
+  the `libc6 <= 2.35` compatibility floor, required binaries/manpage/licensing notices,
+  and the lightweight size budgets (`<= 4 MiB` `.deb`, `<= 16 MiB` unpacked).
 - In fresh disposable VMs verify install and sign-in, sandbox, all permitted/denied
   helper cases, upgrade, remove/purge and restoration. Test ARM64 on real hardware
   or a verified native VM. Do not infer compatibility from compilation alone.
@@ -79,8 +81,10 @@ and audit history, encrypt them at rest and restrict access to administrators.
 - `.github/workflows/ci.yml` and `.github/workflows/release.yml` build deterministic
   `amd64` and `arm64` `.deb` packages inside `ubuntu:22.04` containers (`libc6 >= 2.35`
   floor, compatible with Ubuntu 22.04 LTS, Debian 12, Raspberry Pi OS Bookworm,
-  Ubuntu 24.04 LTS, and Debian 13), enforcing `SOURCE_DATE_EPOCH` and verifying
-  the `libc6` floor and `lintian` output.
+  Ubuntu 24.04 LTS, and Debian 13), enforcing `SOURCE_DATE_EPOCH` and running
+  `scripts/verify-deb.sh` as a strict gate (`libc6` floor, `.deb <= 4 MiB`,
+  `Installed-Size <= 16 MiB`, `THIRD-PARTY-NOTICES`, `linuxpilot(8)`, and
+  `lintian --fail-on error`).
 - Tagged releases (`v*.*.*`) publish `.deb` packages, `SHA256SUMS`, a CycloneDX 1.5
   SBOM (`scripts/generate-sbom.py`), GitHub Artifact Attestations (Sigstore), and
   — when `GPG_PRIVATE_KEY` is configured — detached GPG signatures (`SHA256SUMS.asc`,
@@ -103,6 +107,14 @@ conffile and generated helper policy is preserved. The API applies embedded
 versioned migrations during startup. A migration failure prevents startup.
 Running services are restarted by package hooks; inspect journal errors after
 upgrade and review the helper policy's `services` list.
+
+### Upgrading from 0.17.0 to 0.17.3
+
+0.17.1–0.17.3 are drop-in upgrades with zero new schema migrations (`0007` remains the latest schema):
+
+- **0.17.1** introduces compact metrics history snapshots (capped at 2,000 rows) with SQLite `INCREMENTAL` auto-vacuum and automatic one-time startup compaction, shrinking existing multi-hundred-megabyte databases back down to ~1–2 MB automatically on restart, alongside `opt-level = "z"` + fat LTO + `-Zxz` `.deb` packaging (`~2.7 MB`).
+- **0.17.2** applies 56 security and stability fixes across the backend, privileged helper, packaging, and UI; `systemd-networkd` drop-ins now use `00-linuxpilot-<iface>.network` for deterministic priority ahead of distro defaults.
+- **0.17.3** expands Playwright E2E coverage, adds `scripts/verify-deb.sh` (strict `lintian` & size-budget CI gate) and `scripts/test-deb-lifecycle.sh`, and upgrades CI workflows to Node 24 actions.
 
 ### Upgrading from 0.16.0 to 0.17.0
 

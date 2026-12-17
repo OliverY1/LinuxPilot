@@ -17,12 +17,12 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libpam0g-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -55,7 +55,7 @@ jobs:
     container:
       image: ubuntu:22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install build dependencies (glibc 2.35 floor)
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -67,22 +67,13 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           ARCH=$(dpkg --print-architecture)
           NODE_ARCH=$([ "$ARCH" = "arm64" ] && echo "arm64" || echo "x64")
-          curl -fsSL "https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - run: cargo build --release --workspace --locked
       - run: scripts/build-deb.sh
-      - name: Verify glibc compatibility floor (<= 2.35)
-        run: |
-          deb=$(ls target/packages/linuxpilot_*_*.deb | head -1)
-          deps=$(dpkg-deb -f "$deb" Depends)
-          python3 - "$deps" <<'PY'
-          import re, sys
-          m = re.search(r"libc6 \(>= ([0-9]+)\.([0-9]+)\)", sys.argv[1])
-          assert m, f"Missing libc6 dependency in: {sys.argv[1]}"
-          ver = (int(m.group(1)), int(m.group(2)))
-          assert ver <= (2, 35), f"glibc floor too new: {ver}"
-          PY
-      - uses: actions/upload-artifact@v4
+      - name: Verify .deb size budget, glibc floor, notices, and lintian
+        run: scripts/verify-deb.sh
+      - uses: actions/upload-artifact@v7
         with:
           name: release-deb-${{ matrix.runner }}
           path: target/packages/*.deb
@@ -91,8 +82,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-deb-*
           path: dist-release
@@ -123,7 +114,7 @@ jobs:
           fi
           tar -czf "dist-release/linuxpilot_${VER}_apt-repo.tar.gz" -C apt-repo .
       - name: Attest build provenance (Sigstore / GitHub Artifact Attestations)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist-release/linuxpilot_*.deb

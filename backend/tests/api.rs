@@ -2933,7 +2933,7 @@ async fn openapi_spec_includes_new_routes_operations_and_version() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(doc["info"]["version"], "0.17.2");
+    assert_eq!(doc["info"]["version"], "0.17.3");
 
     // Previewing a NetworkManager persistent profile succeeds offline and targets .nmconnection.
     let (nm_st, nm_prev) = f

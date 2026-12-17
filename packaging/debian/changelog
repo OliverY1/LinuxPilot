@@ -1,3 +1,22 @@
+linuxpilot (0.17.3) unstable; urgency=medium
+
+  * Expand Playwright E2E workflows to cover full TOTP 2FA setup/recovery/
+    disable, file revisions and recursive permission dialogs, binary editor
+    overwrite protection, package holds/unattended-upgrades, persistent
+    network profile previews, /ws/jobs realtime frames and Terminal reconnect.
+  * Harden CI and release workflows: upgrade GitHub Actions to Node 24
+    versions, run scripts/verify-deb.sh as a strict gate enforcing lintian
+    error cleanliness, glibc <= 2.35 floor, THIRD-PARTY-NOTICES/manpage
+    presence and lightweight package size budgets (<= 4 MiB .deb, <= 16 MiB
+    installed).
+  * Expand scripts/disposable-privileged-test.sh for 0.12.0-0.17.2 helper
+    operations and add scripts/test-deb-lifecycle.sh for opt-in disposable VM
+    install, backup/restore, upgrade and remove/purge verification.
+  * Sync README, IMPLEMENTATION_STATUS, docs/testing.md and docs/releasing.md
+    for 0.17.1-0.17.3.
+
+ -- Oliver Youness <OliverY1@users.noreply.github.com>  Thu, 17 Dec 2026 20:30:00 +0100
+
 linuxpilot (0.17.2) unstable; urgency=medium
 
   * Fix multi-header X-Forwarded-For rate-limit bypass, IPv4-mapped IPv6

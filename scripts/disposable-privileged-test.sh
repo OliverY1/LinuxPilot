@@ -163,6 +163,55 @@ assert operate(token, {"operation": "chmod", "path": "sample.txt", "mode": 0o640
 fix_pw = pwd.getpwnam(fix_user)
 assert operate(token, {"operation": "chown", "path": "sample.txt", "uid": fix_pw.pw_uid, "gid": grp.getgrnam(fix_group).gr_gid})["ok"]
 
+# Recursive chmod/chown (0.14.0+) with symlink refusal.
+rec_dir = os.path.join(files_dir, "rec_tree")
+rec_sub = os.path.join(rec_dir, "sub")
+os.makedirs(rec_sub, exist_ok=True)
+rec_file = os.path.join(rec_sub, "leaf.txt")
+with open(rec_file, "w", encoding="utf-8") as fh:
+    fh.write("recursive")
+for p in (rec_dir, rec_sub, rec_file):
+    os.chown(p, api_uid, api_gid)
+assert operate(token, {"operation": "chmod", "path": "rec_tree", "mode": 0o640, "recursive": True})["ok"]
+assert (os.stat(rec_file).st_mode & 0o777) == 0o640
+assert (os.stat(rec_sub).st_mode & 0o777) == 0o750  # directories derive +x where read is set
+assert operate(token, {"operation": "chown", "path": "rec_tree", "uid": fix_pw.pw_uid, "gid": grp.getgrnam(fix_group).gr_gid, "recursive": True})["ok"]
+assert os.stat(rec_file).st_uid == fix_pw.pw_uid
+sym_path = os.path.join(rec_sub, "escape.link")
+os.symlink("/etc/passwd", sym_path)
+assert not operate(token, {"operation": "chmod", "path": "rec_tree", "mode": 0o600, "recursive": True})["ok"]
+os.unlink(sym_path)
+
+# User-scoped home-directory filesystem (0.15.0+) and RootFs non-root guard (0.17.0+).
+assert send({"request": "user_fs", "token": token, "action": {"action": "list", "path": "."}})["ok"]
+write_res = send({"request": "user_fs", "token": token, "action": {"action": "write", "path": "lp-disposable.txt", "content": "home-ok", "create_only": True}})
+assert write_res["ok"], write_res
+read_res = send({"request": "user_fs", "token": token, "action": {"action": "read", "path": "lp-disposable.txt"}})
+assert read_res["ok"] and read_res["data"]["content"] == "home-ok", read_res
+assert not send({"request": "user_fs", "token": token, "action": {"action": "read", "path": "../etc/passwd"}})["ok"]
+assert send({"request": "user_fs", "token": token, "action": {"action": "delete", "path": "lp-disposable.txt"}})["ok"]
+# Non-root administrators must never access RootFs (UID 0 only).
+assert not send({"request": "root_fs", "token": token, "action": {"action": "list", "path": "."}})["ok"]
+
+# Read-only status & persistent network profile preview endpoints (0.12.0-0.17.2).
+for req in ("status", "network_status", "network_profiles", "firewall_status", "ssh_status", "storage_status", "scheduler_status"):
+    res = send({"request": req})
+    assert res["ok"], (req, res)
+preview = send({
+    "request": "network_profile_preview",
+    "backend": "systemd_networkd",
+    "profile": {
+        "interface": "eth0",
+        "dhcp4": False,
+        "dhcp6": False,
+        "addresses": ["192.0.2.10/24"],
+        "gateway4": "192.0.2.1",
+        "nameservers": ["1.1.1.1"],
+        "search_domains": [],
+    },
+})
+assert preview["ok"] and preview["data"]["file_path"] == "/etc/systemd/network/00-linuxpilot-eth0.network", preview
+
 # Boundaries that hold even for administrators.
 assert not operate(token, {"operation": "service", "name": "ssh.service", "action": "restart"})["ok"]
 assert not operate(token, {"operation": "lock_user", "username": "root", "locked": True})["ok"]

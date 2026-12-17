@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { createHmac } from "node:crypto";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 const runtime = resolve(import.meta.dirname, "../../var/e2e");
@@ -10,6 +11,35 @@ const screenshots =
 type Account = { username: string; password: string };
 async function accounts(): Promise<{ admin: Account; user: Account }> {
   return JSON.parse(await readFile(resolve(runtime, "accounts.json"), "utf8"));
+}
+/** RFC 4648 Base32 decoder + RFC 6238 SHA-1 TOTP code generator (zero deps). */
+function generateTotp(base32Secret: string, nowMs = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const cleaned = base32Secret.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const ch of cleaned) {
+    const idx = alphabet.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((value >>> bits) & 0xff);
+    }
+  }
+  const counter = BigInt(Math.floor(nowMs / 1000 / 30));
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(counter, 0);
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(msg).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 1_000_000).padStart(6, "0");
 }
 async function signIn(page: Page, account: Account, administrative: boolean) {
   await page.getByLabel("User name", { exact: true }).fill(account.username);
@@ -59,7 +89,7 @@ test("Linux sign-in, limited and administrative access, and server administratio
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await expect(page.getByText("helper service is not running")).toHaveCount(0);
 
-  // Wrong passwords and root are refused with the same message.
+  // Wrong passwords are refused with the same message for regular and root accounts.
   await page.getByLabel("User name", { exact: true }).fill(user.username);
   await page.getByLabel("Password", { exact: true }).fill("not-the-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -433,5 +463,343 @@ test("Linux sign-in, limited and administrative access, and server administratio
   await expect(
     page.getByRole("button", { name: "Administrative access" }),
   ).toBeVisible();
+  expect(failures).toEqual([]);
+});
+
+test("TOTP 2FA setup, login with recovery code, and clean disable", async ({
+  page,
+}) => {
+  const { admin } = await accounts();
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+
+  await page.goto("/");
+  await signIn(page, admin, true);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Two-factor authentication (TOTP)" }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("button", { name: /Set up two-factor authentication/ })
+    .click();
+  const setupDialog = page.getByRole("dialog", {
+    name: "Set up two-factor authentication",
+  });
+  await expect(setupDialog).toBeVisible();
+  const secret = (await setupDialog.locator("code").first().innerText()).trim();
+  expect(secret).toMatch(/^[A-Z2-7]{16,}$/);
+
+  await setupDialog
+    .getByLabel("6-digit verification code")
+    .fill(generateTotp(secret));
+  await setupDialog
+    .getByRole("button", { name: "Verify and enable 2FA" })
+    .click();
+
+  const recoveryDialog = page.getByRole("dialog", {
+    name: "Save your recovery codes",
+  });
+  await expect(recoveryDialog).toBeVisible();
+  const codes = (
+    await recoveryDialog.locator("ul.recovery-grid li").allInnerTexts()
+  )
+    .map((c) => c.trim())
+    .filter(Boolean);
+  expect(codes.length).toBeGreaterThanOrEqual(8);
+  await recoveryDialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("button", { name: /Disable 2FA/ })).toBeVisible();
+
+  // Sign out and verify first-step login prompts for TOTP, then sign in with a recovery code.
+  await signOut(page);
+  await page.getByLabel("User name", { exact: true }).fill(admin.username);
+  await page.getByLabel("Password", { exact: true }).fill(admin.password);
+  await page.getByRole("checkbox").setChecked(true);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const totpInput = page.getByLabel("Authenticator or recovery code");
+  await expect(totpInput).toBeVisible();
+  await totpInput.fill(codes[0]);
+  await page
+    .getByRole("button", { name: "Verify and sign in", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Overview", exact: true }),
+  ).toBeVisible();
+
+  // Disable 2FA cleanly so the account returns to its baseline state.
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: /Disable 2FA/ }).click();
+  const disableDialog = page.getByRole("dialog", {
+    name: "Disable two-factor authentication",
+  });
+  await disableDialog
+    .getByLabel(`Linux password for ${admin.username}`)
+    .fill(admin.password);
+  await disableDialog
+    .getByLabel("Authenticator or recovery code")
+    .fill(codes[1]);
+  await disableDialog
+    .getByRole("button", { name: "Confirm disable 2FA" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: /Set up two-factor authentication/ }),
+  ).toBeVisible();
+  expect(failures).toEqual([]);
+});
+
+test("File revisions, recursive permissions, and binary overwrite protection", async ({
+  page,
+}) => {
+  const { admin } = await accounts();
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+
+  await page.goto("/");
+  await signIn(page, admin, true);
+  // Permissions route opens Managed scope where revisions and recursive mode/ACL live.
+  await page.getByRole("link", { name: "Permissions", exact: true }).click();
+  const files = page.getByRole("listbox", { name: /^Contents of/ });
+  const item = (name: string) =>
+    files.getByRole("option", { name, exact: true });
+
+  // Create a managed file, save v1, save v2, then restore v1 via Revision History.
+  await page.getByRole("button", { name: "New file", exact: true }).click();
+  await page.getByLabel("File name").fill("rev-e2e.txt");
+  await page.getByRole("button", { name: "Create and open" }).click();
+  const editorArea = page.getByLabel("Contents", { exact: true });
+  await editorArea.fill("revision-v1");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog")).not.toContainText("modified");
+  await editorArea.fill("revision-v2");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog")).not.toContainText("modified");
+
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const revDialog = page.getByRole("dialog", {
+    name: /Revision history: rev-e2e\.txt/,
+  });
+  await expect(revDialog).toBeVisible();
+  await expect(revDialog.getByLabel("Revision content")).toContainText(
+    "revision-v1",
+  );
+  await revDialog.getByRole("button", { name: "Restore this version" }).click();
+  await revDialog.getByRole("button", { name: "Confirm restore" }).click();
+  await expect(revDialog).toBeHidden();
+  await expect(editorArea).toHaveValue("revision-v1");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  // Delete rev-e2e.txt and restore it from Folder revisions.
+  await item("rev-e2e.txt").click();
+  await page.keyboard.press("Delete");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
+  await expect(item("rev-e2e.txt")).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "Folder revisions", exact: true })
+    .click();
+  const folderRevDialog = page.getByRole("dialog", {
+    name: /Folder revisions:/,
+  });
+  await expect(folderRevDialog).toBeVisible();
+  await folderRevDialog
+    .getByRole("button", { name: /\/rev-e2e\.txt.*delete/ })
+    .first()
+    .click();
+  await folderRevDialog
+    .getByRole("button", { name: "Restore this version" })
+    .click();
+  await folderRevDialog
+    .getByRole("button", { name: "Confirm restore" })
+    .click();
+  await expect(folderRevDialog).toBeHidden();
+  await expect(item("rev-e2e.txt")).toBeVisible();
+
+  // Upload a non-UTF-8 binary file and verify the editor refuses to overwrite it.
+  await page.getByLabel("Files to upload").setInputFiles({
+    name: "bin-e2e.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from([0x00, 0xff, 0xfe, 0x80]),
+  });
+  await expect(item("bin-e2e.bin")).toBeVisible();
+  await item("bin-e2e.bin").dblclick();
+  const binDialog = page.getByRole("dialog");
+  await expect(binDialog.getByRole("alert")).toBeVisible();
+  await expect(
+    binDialog.getByLabel("Contents", { exact: true }),
+  ).toHaveAttribute("readonly", "");
+  await expect(
+    binDialog.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
+  await binDialog.getByRole("button", { name: "Close", exact: true }).click();
+
+  // Recursive mode checkbox appears on folders, not on regular files.
+  await page.getByRole("button", { name: "New folder", exact: true }).click();
+  await page.getByLabel("Folder name").fill("perm-e2e-dir");
+  await page.getByRole("button", { name: "Create folder" }).click();
+  await expect(item("perm-e2e-dir")).toBeVisible();
+  await item("perm-e2e-dir").click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Edit permissions/ }).click();
+  const modeDialog = page.getByRole("dialog", { name: "Edit permissions" });
+  await expect(
+    modeDialog.getByLabel(
+      "Apply recursively to all contained files and subdirectories",
+    ),
+  ).toBeVisible();
+  await modeDialog.getByRole("button", { name: "Close", exact: true }).click();
+
+  await item("rev-e2e.txt").click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Edit permissions/ }).click();
+  await expect(
+    page
+      .getByRole("dialog", { name: "Edit permissions" })
+      .getByLabel(
+        "Apply recursively to all contained files and subdirectories",
+      ),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  // Clean up test fixtures.
+  for (const name of ["rev-e2e.txt", "bin-e2e.bin", "perm-e2e-dir"]) {
+    await item(name).click();
+    await page.keyboard.press("Delete");
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Delete", exact: true })
+      .click();
+    await expect(item(name)).toHaveCount(0);
+  }
+  expect(failures).toEqual([]);
+});
+
+test("Packages holds, unattended upgrades, and persistent network profile preview", async ({
+  page,
+}) => {
+  const { admin } = await accounts();
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+
+  await page.goto("/");
+  await signIn(page, admin, true);
+
+  const apiChecks = await page.evaluate(async () => {
+    const me = await (await fetch("/api/v1/auth/me")).json();
+    const holdsRes = await fetch("/api/v1/packages/holds");
+    const unattendedRes = await fetch("/api/v1/packages/unattended-upgrades");
+    const profilesRes = await fetch("/api/v1/network/profiles");
+    const networkdPreviewRes = await fetch("/api/v1/network/profiles/preview", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": me.csrf,
+      },
+      body: JSON.stringify({
+        backend: "systemd_networkd",
+        profile: {
+          interface: "eth0",
+          dhcp4: false,
+          dhcp6: false,
+          addresses: ["192.0.2.10/24"],
+          gateway4: "192.0.2.1",
+          nameservers: ["1.1.1.1"],
+          search_domains: ["example.internal"],
+          mtu: 1500,
+        },
+      }),
+    });
+    const nmPreviewRes = await fetch("/api/v1/network/profiles/preview", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": me.csrf,
+      },
+      body: JSON.stringify({
+        backend: "network_manager",
+        profile: {
+          interface: "eth0",
+          dhcp4: true,
+          dhcp6: false,
+          addresses: [],
+          nameservers: [],
+          search_domains: [],
+        },
+      }),
+    });
+    return {
+      holdsStatus: holdsRes.status,
+      holds: await holdsRes.json(),
+      unattendedStatus: unattendedRes.status,
+      unattended: await unattendedRes.json(),
+      profilesStatus: profilesRes.status,
+      profiles: await profilesRes.json(),
+      networkdStatus: networkdPreviewRes.status,
+      networkd: await networkdPreviewRes.json(),
+      nmStatus: nmPreviewRes.status,
+      nm: await nmPreviewRes.json(),
+    };
+  });
+
+  expect(apiChecks.holdsStatus).toBe(200);
+  expect(Array.isArray(apiChecks.holds.holds)).toBe(true);
+  expect(apiChecks.unattendedStatus).toBe(200);
+  expect(typeof apiChecks.unattended.installed).toBe("boolean");
+  expect(apiChecks.profilesStatus).toBe(200);
+  expect(Array.isArray(apiChecks.profiles.profiles)).toBe(true);
+  expect(apiChecks.networkdStatus).toBe(200);
+  expect(apiChecks.networkd.file_path).toBe(
+    "/etc/systemd/network/00-linuxpilot-eth0.network",
+  );
+  expect(apiChecks.nmStatus).toBe(200);
+  expect(apiChecks.nm.file_path).toMatch(/linuxpilot-eth0\.nmconnection$/);
+  expect(failures).toEqual([]);
+});
+
+test("Realtime jobs WebSocket and browser terminal reconnect lifecycle", async ({
+  page,
+}) => {
+  const { admin } = await accounts();
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+
+  let jobsSnapshotSeen = false;
+  page.on("websocket", (ws) => {
+    if (!ws.url().includes("/ws/jobs")) return;
+    ws.on("framereceived", (frame) => {
+      try {
+        const msg = JSON.parse(String(frame.payload));
+        if (msg.type === "snapshot" && Array.isArray(msg.jobs)) {
+          jobsSnapshotSeen = true;
+        }
+      } catch {}
+    });
+  });
+
+  await page.goto("/");
+  await signIn(page, admin, true);
+
+  // Security page connects to /api/v1/ws/jobs and receives the initial job snapshot.
+  await page.getByRole("link", { name: "Security", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Security", exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => jobsSnapshotSeen, { timeout: 10_000 }).toBe(true);
+
+  // Terminal connects, cleanly survives Reconnect without stale close races, and disconnects.
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Terminal", exact: true })
+    .click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.getByRole("button", { name: /Reconnect/ }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByRole("button", { name: /Disconnect/ })).toBeEnabled();
+  await page.getByRole("button", { name: /Disconnect/ }).click();
+  await expect(page.getByText("Disconnected.")).toBeVisible();
   expect(failures).toEqual([]);
 });

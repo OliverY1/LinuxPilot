@@ -1,16 +1,35 @@
 # Implementation status
 
-LinuxPilot 0.17.0 is an **incomplete, security-sensitive development release**.
-It does not yet satisfy the full product definition of done. Updated 2026-12-11.
+LinuxPilot 0.17.3 is a **pre-RC, security-sensitive development release**.
+It has not yet undergone an independent third-party security audit. Updated 2026-12-17.
 
-> **Unreleased (after 0.17.0):** the `.deb` now ships a DEP-5 copyright file, a
-> Debian changelog, `THIRD-PARTY-NOTICES` with every shipped licence text and a
-> `linuxpilot(8)` manual page, and no longer reports lintian errors. ESLint with
-> the React Hooks rules is part of `npm run lint`; it found a conditional hook
-> call in Settings and a race in the file editor where a slow earlier load could
-> overwrite the file just opened, both fixed. Mutex locks no longer panic after
-> another thread panicked while holding them. Dependencies were updated (see
-> `docs/dependency-review.md`).
+> **0.17.3 adds Pre-RC E2E Coverage, Strict CI/Packaging Gates & Disposable VM Harnesses**
+> expanding `frontend/e2e/workflows.spec.ts` (full TOTP 2FA enrollment/recovery/disable,
+> managed file revisions & recursive permission dialogs, binary overwrite protection,
+> package holds/unattended-upgrades, persistent network profile previews, `/ws/jobs`
+> realtime snapshots, and Terminal reconnect), upgrading CI/Release workflows to Node 24
+> actions with `scripts/verify-deb.sh` (hard `lintian --fail-on error` gate, `<= 4 MiB`
+> `.deb` & `<= 16 MiB` installed budgets, `glibc <= 2.35`, `THIRD-PARTY-NOTICES`, and
+> `linuxpilot(8)` verification), expanding `scripts/disposable-privileged-test.sh`, and
+> adding `scripts/test-deb-lifecycle.sh`.
+
+> **0.17.2 completes a Full-Codebase Audit (56 Fixes)**
+> across backend core, API modules, privileged helper, packaging, and React frontend:
+> multi-header `X-Forwarded-For` and IPv4-mapped IPv6 `trusted_proxies`, user-lock
+> session revocation, TOTP/admin-session/WS/audit-chain race fixes, masked POSIX ACLs,
+> journal cursor pagination, transient `systemd-run` PTY shells & `ufw`, bidirectional
+> PTY & docker log pipe deadlock fixes, `00-linuxpilot-*.network` for `systemd-networkd`,
+> `ifupdown`/`NetworkManager` rollback fixes, `flock`-serialized rollbacks, `RootFs`
+> canonical symlink/virtual-FS guards, and EditorDialog binary overwrite protection. Also
+> integrates DEP-5 `copyright`, Debian `changelog`, `THIRD-PARTY-NOTICES`, `linuxpilot(8)`,
+> ESLint with React Hooks rules (`npm run lint`), and `lock_unpoisoned`.
+
+> **0.17.1 Shrinks Live Disk, `.deb`, and RAM Footprint**
+> storing compact metrics history snapshots capped at 2,000 rows with SQLite `INCREMENTAL`
+> auto-vacuum, bounded WAL/cache pragmas, and automatic startup compaction (shrinking
+> 7-day live DB size from ~257 MB to ~1.2 MB), compiling release binaries with
+> `opt-level = "z"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, and narrowed
+> `tokio` features, and building `-Zxz` `.deb` packages (~2.7 MB `.deb`, ~9 MB installed).
 
 > **0.17.0 adds Consistent Backup/Restore CLI & Signed Multi-Distro Release Engineering**
 > via `backend/src/backup.rs` (`linuxpilot backup` online `VACUUM INTO` checksummed

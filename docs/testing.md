@@ -34,12 +34,16 @@ creates two test accounts and runs the helper as root (see below).
   and the Packages page: read-only mode, preview, confirming exactly the previewed
   removals, refusing protected removals, live job output, dpkg repair, package
   holds, and unattended-upgrades configuration.
-- `LINUXPILOT_E2E_SYSTEM=1 npm run test:e2e --prefix frontend`: one real-server
-  Chromium workflow covering refused sign-ins (wrong password, root), limited
-  access for a regular account, administrative access for a `sudo` member, making
-  an account a server administrator and back with real `gpasswd`, WebSocket
-  metrics, OS inventory, confined files and permissions, settings, the access
-  switch, a remembered sign-in choice and mobile layout.
+- `LINUXPILOT_E2E_SYSTEM=1 npm run test:e2e --prefix frontend`: real-server
+  Chromium workflows covering refused sign-ins (wrong password for regular and
+  root accounts), limited vs administrative access, real `gpasswd` administrator
+  toggling, WebSocket metrics, OS inventory, confined files and permissions,
+  settings, the access switch, remembered sign-in choice, mobile layout, full
+  TOTP 2FA setup/recovery-code sign-in/disable, managed file revisions &
+  recursive permission dialogs, binary editor overwrite protection, package
+  holds/unattended-upgrades, persistent network profile previews
+  (`00-linuxpilot-*.network` & `.nmconnection`), `/ws/jobs` realtime snapshots,
+  and browser Terminal reconnect.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check`.
 - `npm run build --prefix frontend`: strict TypeScript plus optimized Vite build.
 
@@ -107,7 +111,11 @@ an installed deployment. The following are release blockers, not passing tests:
    and arm64, including Raspberry Pi OS where system services are compatible.
 
 Do not run these against a real host or existing OS identities. Only
-`LINUXPILOT_E2E_SYSTEM=1` lets the browser suite change accounts. `scripts/disposable-privileged-test.sh`
-provides an explicit opt-in harness that refuses execution unless run as root inside
-a disposable VM with `LINUXPILOT_DISPOSABLE_VM_TEST=YES_DISPOSABLE` and
+`LINUXPILOT_E2E_SYSTEM=1` lets the browser suite change accounts.
+`scripts/disposable-privileged-test.sh` (helper protocol & privileged OS operations,
+including recursive permissions, `user_fs`/`root_fs` boundaries, and network profile
+previews) and `scripts/test-deb-lifecycle.sh` (fresh `.deb` install, `Type=notify`
+service/socket checks, `linuxpilot backup`/`restore`, reinstall/upgrade, and
+`remove`/`purge` data preservation) both enforce explicit opt-in root execution
+inside a disposable VM with `LINUXPILOT_DISPOSABLE_VM_TEST=YES_DISPOSABLE` and
 `--confirm-disposable-host`.

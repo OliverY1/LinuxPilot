@@ -6,12 +6,12 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libpam0g-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -36,7 +36,7 @@ jobs:
       - run: npm run test:e2e --prefix frontend
         env:
           LINUXPILOT_E2E_SYSTEM: "1"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: browser-failures
@@ -54,7 +54,7 @@ jobs:
     container:
       image: ubuntu:22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install build dependencies (glibc 2.35 floor)
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -66,25 +66,13 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           ARCH=$(dpkg --print-architecture)
           NODE_ARCH=$([ "$ARCH" = "arm64" ] && echo "arm64" || echo "x64")
-          curl -fsSL "https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
       - run: npm ci --prefix frontend && npm run build --prefix frontend
       - run: cargo build --release --workspace --locked
       - run: scripts/build-deb.sh
-      - name: Verify glibc compatibility floor (<= 2.35) and lintian
-        run: |
-          deb=$(ls target/packages/linuxpilot_*_*.deb | head -1)
-          deps=$(dpkg-deb -f "$deb" Depends)
-          echo "Package Depends: $deps"
-          python3 - "$deps" <<'PY'
-          import re, sys
-          m = re.search(r"libc6 \(>= ([0-9]+)\.([0-9]+)\)", sys.argv[1])
-          assert m, f"Missing libc6 dependency in: {sys.argv[1]}"
-          ver = (int(m.group(1)), int(m.group(2)))
-          assert ver <= (2, 35), f"glibc floor too new for Debian 12 / Ubuntu 22.04: {ver}"
-          print(f"Verified glibc floor: {ver[0]}.{ver[1]} <= 2.35")
-          PY
-          lintian --no-tag-display-limit "$deb" || true
-      - uses: actions/upload-artifact@v4
+      - name: Verify .deb size budget, glibc floor, notices, and lintian
+        run: scripts/verify-deb.sh
+      - uses: actions/upload-artifact@v7
         with:
           name: deb-${{ matrix.runner }}
           path: target/packages/*.deb
