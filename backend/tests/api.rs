@@ -580,11 +580,17 @@ async fn real_collector_persists_and_broadcasts() {
     assert!(m.memory_total > 0);
     assert!(!m.hostname.is_empty());
     assert!(!m.cores.is_empty());
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metrics")
-        .fetch_one(&f.state.db)
-        .await
-        .unwrap();
+    let mut count: i64 = 0;
+    for _ in 0..100 {
+        count = sqlx::query_scalar("SELECT COUNT(*) FROM metrics")
+            .fetch_one(&f.state.db)
+            .await
+            .unwrap();
+        if count > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(count > 0);
 }
 
