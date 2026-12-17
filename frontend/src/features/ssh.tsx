@@ -238,6 +238,7 @@ export function Ssh() {
           <Badge
             tone={
               status.installed &&
+              status.helper_available !== false &&
               (status.service_active || status.socket_activated)
                 ? "good"
                 : "neutral"
@@ -245,11 +246,13 @@ export function Ssh() {
           >
             {!status.installed
               ? "Not installed"
-              : status.service_active
-                ? `${status.service_unit ?? "ssh.service"} active`
-                : status.socket_activated
-                  ? "ssh.socket active"
-                  : "Service inactive"}
+              : status.helper_available === false
+                ? "Status unavailable"
+                : status.service_active
+                  ? `${status.service_unit ?? "ssh.service"} active`
+                  : status.socket_activated
+                    ? "ssh.socket active"
+                    : "Service inactive"}
           </Badge>
           {status.installed && status.managed_file && (
             <span className="muted">

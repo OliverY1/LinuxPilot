@@ -159,20 +159,6 @@ async fn record_revision(
     tx.commit().await?;
     Ok(())
 }
-fn like_prefix_pattern(dir: &str) -> String {
-    let mut escaped = String::with_capacity(dir.len() + 4);
-    for ch in dir.chars() {
-        match ch {
-            '\\' | '%' | '_' => {
-                escaped.push('\\');
-                escaped.push(ch);
-            }
-            _ => escaped.push(ch),
-        }
-    }
-    escaped.push_str("/%");
-    escaped
-}
 fn map_revision_meta_rows(rows: Vec<sqlx::sqlite::SqliteRow>) -> Vec<Value> {
     rows.into_iter()
         .map(|row| {
@@ -322,18 +308,24 @@ fn write_preserving(parent: &cap_std::fs::Dir, name: &OsStr, data: &[u8]) -> Api
         _ => return Ok(atomic_write_bytes(parent, name, data)?),
     };
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let acl_read = match parent.open_with(name, OpenOptions::new().read(true).custom_flags(flags)) {
+        Ok(f) => Some(read_access_acl(f.as_raw_fd())),
+        // If we cannot open the file for reading (e.g. mode 0200), we cannot
+        // inspect any extended POSIX ACL; fall back to in-place write so the
+        // existing inode and its ACL stay intact instead of being wiped.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
+        Err(_) => Some(None),
+    };
+    let can_atomic_replace = acl_read.is_some();
     let kept = Kept {
         // Special bits are never carried over to new content.
         mode: meta.mode() & 0o777,
         uid: meta.uid(),
         gid: meta.gid(),
-        acl: parent
-            .open_with(name, OpenOptions::new().read(true).custom_flags(flags))
-            .ok()
-            .and_then(|f| read_access_acl(f.as_raw_fd())),
+        acl: acl_read.flatten(),
     };
     // SAFETY: geteuid has no preconditions.
-    if kept.uid == unsafe { libc::geteuid() } {
+    if kept.uid == unsafe { libc::geteuid() } && can_atomic_replace {
         let replaced = atomic_write_with(parent, name, data, |temp| {
             let fd = temp.as_raw_fd();
             // SAFETY: fd is an open file this process owns; -1 keeps the owner.
@@ -349,8 +341,8 @@ fn write_preserving(parent: &cap_std::fs::Dir, name: &OsStr, data: &[u8]) -> Api
         });
         match replaced {
             Ok(()) => return Ok(()),
-            // The group cannot be kept by a new inode: write in place instead.
-            Err(e) if e.raw_os_error() == Some(libc::EPERM) => {}
+            // Group cannot be kept or parent directory is not writable: write in place instead.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES)) => {}
             Err(e) => return Err(e.into()),
         }
     }
@@ -432,7 +424,8 @@ pub async fn list(
             call_scoped_helper(&s, &a, q.scope, UserFsAction::List { path: q.path }).await?,
         ));
     }
-    let dir = s.files.open_dir(&q.path)?;
+    let dir_rel = if q.path.is_empty() { "." } else { &q.path };
+    let dir = s.files.open_dir(dir_rel)?;
     let mut items = Vec::new();
     for entry in dir.entries()?.take(2001) {
         let Ok(e) = entry else {
@@ -585,8 +578,12 @@ pub async fn mkdir(
         .await?;
         return Ok(Json(res));
     }
-    s.files.create_dir(&body.path)?;
-    s.audit(Some(&a.username), "files.mkdir", &body.path, "success")
+    let norm_path = normalize_relative_path(&body.path)?;
+    if norm_path == "." {
+        return Err(ApiError::bad("A directory name is required"));
+    }
+    s.files.create_dir(&norm_path)?;
+    s.audit(Some(&a.username), "files.mkdir", &norm_path, "success")
         .await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -874,8 +871,9 @@ pub async fn upload(
 pub fn parse_getfacl_output(raw: &str) -> Vec<Value> {
     raw.lines()
         .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            // Strip inline `#effective:...` comments so masked ACL entries are preserved.
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
                 return None;
             }
             let parts: Vec<&str> = line.split(':').collect();
@@ -966,15 +964,15 @@ pub async fn revisions(
         .fetch_all(&s.db)
         .await?
     } else {
-        let pattern = like_prefix_pattern(&norm_dir);
         sqlx::query(
             "SELECT id, path, sha256, size, actor, action, created_at
              FROM file_revisions
-             WHERE path LIKE ? ESCAPE '\\'
+             WHERE substr(path, 1, length(?) + 1) = ? || '/'
              ORDER BY id DESC
              LIMIT 50",
         )
-        .bind(&pattern)
+        .bind(&norm_dir)
+        .bind(&norm_dir)
         .fetch_all(&s.db)
         .await?
     };
@@ -1121,17 +1119,10 @@ pub async fn acl(
         ));
     }
     let norm_path = normalize_relative_path(&q.path)?;
-    let (parent, name) = split_parent_and_name(&s, &norm_path)?;
-    let sym_meta = parent.symlink_metadata(name)?;
-    if sym_meta.is_symlink() {
-        return Err(ApiError::bad(
-            "Only regular single-link files and directories support ACL inspection",
-        ));
-    }
     use cap_std::fs::MetadataExt;
-    let file = if sym_meta.is_dir() {
-        let dir_fd = parent.open_with(
-            name,
+    let file = if norm_path == "." {
+        let dir_fd = s.files.open_with(
+            ".",
             OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW),
@@ -1143,28 +1134,51 @@ pub async fn acl(
             ));
         }
         dir_fd
-    } else if sym_meta.is_file() {
-        let file_fd = parent.open_with(
-            name,
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW),
-        )?;
-        let meta = file_fd.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 {
+    } else {
+        let (parent, name) = split_parent_and_name(&s, &norm_path)?;
+        let sym_meta = parent.symlink_metadata(name)?;
+        if sym_meta.is_symlink() {
             return Err(ApiError::bad(
                 "Only regular single-link files and directories support ACL inspection",
             ));
         }
-        file_fd
-    } else {
-        return Err(ApiError::bad(
-            "Only regular single-link files and directories support ACL inspection",
-        ));
+        if sym_meta.is_dir() {
+            let dir_fd = parent.open_with(
+                name,
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW),
+            )?;
+            let meta = dir_fd.metadata()?;
+            if !meta.is_dir() {
+                return Err(ApiError::bad(
+                    "Only regular single-link files and directories support ACL inspection",
+                ));
+            }
+            dir_fd
+        } else if sym_meta.is_file() {
+            let file_fd = parent.open_with(
+                name,
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW),
+            )?;
+            let meta = file_fd.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(ApiError::bad(
+                    "Only regular single-link files and directories support ACL inspection",
+                ));
+            }
+            file_fd
+        } else {
+            return Err(ApiError::bad(
+                "Only regular single-link files and directories support ACL inspection",
+            ));
+        }
     };
     let raw_fd = file.as_raw_fd();
     let mut cmd = Command::new("/usr/bin/getfacl");
-    cmd.args(["-c", &format!("/proc/self/fd/{raw_fd}")])
+    cmd.args(["-a", "-E", "-c", &format!("/proc/self/fd/{raw_fd}")])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C")
@@ -1769,5 +1783,23 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(rev_err.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn parses_masked_effective_acl_entries_without_dropping() {
+        let sample = "\
+user::rw-
+user:alice:rw-\t\t#effective:r--
+group::rw-\t\t#effective:r--
+mask::r--
+other::r--
+";
+        let entries = parse_getfacl_output(sample);
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[1]["subject_type"], "user");
+        assert_eq!(entries[1]["subject"], "alice");
+        assert_eq!(entries[1]["write"], true);
+        assert_eq!(entries[2]["subject_type"], "group");
+        assert_eq!(entries[2]["write"], true);
     }
 }

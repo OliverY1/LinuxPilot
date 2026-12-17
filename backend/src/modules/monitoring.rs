@@ -302,10 +302,16 @@ pub fn start(s: AppState) {
                 .bind(MAX_STORED_METRICS as i64)
                 .execute(&s.db)
                 .await;
-                let _ = sqlx::query("DELETE FROM sessions WHERE expires_at<?")
-                    .bind(now())
-                    .execute(&s.db)
-                    .await;
+                let expired: Vec<String> = sqlx::query_scalar(
+                    "DELETE FROM sessions WHERE expires_at<? RETURNING token_hash",
+                )
+                .bind(now())
+                .fetch_all(&s.db)
+                .await
+                .unwrap_or_default();
+                for hash in expired {
+                    crate::auth::revoke_admin(&s, &hash).await;
+                }
                 let _ = crate::database::prune_audit(&s.db, now() - 90 * 86400).await;
                 let _ = sqlx::query("DELETE FROM operation_jobs WHERE created_at<?")
                     .bind(now() - 90 * 86400)

@@ -290,7 +290,10 @@ pub fn parse_routes(raw: &str, family: &str) -> anyhow::Result<Vec<Value>> {
 }
 
 fn normalize_route_dst(raw: &str, family: &str) -> String {
-    if raw == "default" {
+    if raw == "default"
+        || (family == "inet6" && raw == "::")
+        || (family == "inet" && raw == "0.0.0.0")
+    {
         return "default".into();
     }
     if raw.contains('/') {
@@ -301,9 +304,6 @@ fn normalize_route_dst(raw: &str, family: &str) -> String {
             IpAddr::V4(_) => format!("{raw}/32"),
             IpAddr::V6(_) => format!("{raw}/128"),
         };
-    }
-    if family == "inet6" && raw == "::" {
-        return "default".into();
     }
     raw.to_string()
 }
@@ -735,13 +735,20 @@ pub async fn restore(
         }
     }
     if let Some(err) = last_error {
-        // Re-check whether target interface state matches after best-effort restore.
+        // Re-check whether target interface state AND routes match after best-effort restore.
         let verify_raw = run_ip_text(&["-j", "address", "show"]).await?;
+        let verify_r4 = run_ip_text(&["-j", "route", "show"])
+            .await
+            .unwrap_or_default();
+        let verify_r6 = run_ip_text(&["-j", "-6", "route", "show"]).await.ok();
         let after = snapshot_interface(&verify_raw, interface)?;
+        let after_routes = snapshot_routes(&verify_r4, verify_r6.as_deref(), interface);
         if let Some(snap) = after {
             let saved_set: HashSet<&str> = saved_addresses.iter().map(String::as_str).collect();
             let after_set: HashSet<&str> = snap.addresses.iter().map(String::as_str).collect();
-            if snap.was_up == was_up && snap.mtu == mtu && saved_set == after_set {
+            let routes_match = saved_routes.len() == after_routes.len()
+                && saved_routes.iter().all(|sr| after_routes.contains(sr));
+            if snap.was_up == was_up && snap.mtu == mtu && saved_set == after_set && routes_match {
                 return Ok(());
             }
         }

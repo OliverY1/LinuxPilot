@@ -49,12 +49,31 @@ impl From<sqlx::Error> for ApiError {
 }
 impl From<std::io::Error> for ApiError {
     fn from(e: std::io::Error) -> Self {
-        tracing::warn!(error = %e, "OS operation failed");
-        Self(
-            StatusCode::CONFLICT,
-            "os_error",
-            "The operating system denied or could not complete this operation".into(),
-        )
+        match e.kind() {
+            std::io::ErrorKind::NotFound => Self(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "File or directory not found".into(),
+            ),
+            std::io::ErrorKind::PermissionDenied => Self(
+                StatusCode::FORBIDDEN,
+                "permission_denied",
+                "Permission denied by the operating system".into(),
+            ),
+            std::io::ErrorKind::AlreadyExists => Self(
+                StatusCode::CONFLICT,
+                "file_exists",
+                "A file or directory already exists at this path".into(),
+            ),
+            _ => {
+                tracing::warn!(error = %e, "OS operation failed");
+                Self(
+                    StatusCode::CONFLICT,
+                    "os_error",
+                    "The operating system denied or could not complete this operation".into(),
+                )
+            }
+        }
     }
 }
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -68,15 +87,26 @@ where
 {
     type Rejection = ApiError;
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        use axum::extract::rejection::JsonRejection;
         axum::Json::<T>::from_request(req, state)
             .await
             .map(|v| Self(v.0))
-            .map_err(|_| {
-                ApiError(
-                    axum::http::StatusCode::BAD_REQUEST,
+            .map_err(|rej| match rej {
+                JsonRejection::MissingJsonContentType(_) => ApiError(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "unsupported_media_type",
+                    "Expected Content-Type: application/json".into(),
+                ),
+                other if other.status() == StatusCode::PAYLOAD_TOO_LARGE => ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                    "Request body exceeds the maximum allowed size".into(),
+                ),
+                _ => ApiError(
+                    StatusCode::BAD_REQUEST,
                     "invalid_json",
                     "Request body is malformed or contains invalid fields".into(),
-                )
+                ),
             })
     }
 }

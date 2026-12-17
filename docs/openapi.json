@@ -459,13 +459,19 @@
                 "const": "add_rule"
               },
               "comment": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "direction": {
                 "$ref": "#/components/schemas/FirewallDirection"
               },
               "from": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "port": {
                 "type": "string"
@@ -680,13 +686,19 @@
                 "type": "string"
               },
               "gateway": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "interface": {
                 "type": "string"
               },
               "metric": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -705,13 +717,19 @@
                 "type": "string"
               },
               "gateway": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "interface": {
                 "type": "string"
               },
               "metric": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -881,9 +899,6 @@
         "type": "object"
       },
       "Operation": {
-        "discriminator": {
-          "propertyName": "operation"
-        },
         "oneOf": [
           {
             "additionalProperties": false,
@@ -925,13 +940,19 @@
             "additionalProperties": false,
             "properties": {
               "comment": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "operation": {
                 "const": "modify_user"
               },
               "shell": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "username": {
                 "type": "string"
@@ -947,7 +968,10 @@
             "additionalProperties": false,
             "properties": {
               "expire_date": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "operation": {
                 "const": "set_user_expiry"
@@ -977,8 +1001,7 @@
             },
             "required": [
               "operation",
-              "username",
-              "remove_home"
+              "username"
             ],
             "type": "object"
           },
@@ -1298,9 +1321,7 @@
             },
             "required": [
               "operation",
-              "action",
-              "packages",
-              "allow_removals"
+              "action"
             ],
             "type": "object"
           },
@@ -1390,7 +1411,10 @@
                 "const": "firewall"
               },
               "rollback_seconds": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1406,7 +1430,10 @@
                 "const": "ssh_config"
               },
               "rollback_seconds": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "settings": {
                 "$ref": "#/components/schemas/SshConfigUpdate"
@@ -1428,7 +1455,10 @@
                 "const": "network"
               },
               "rollback_seconds": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1450,7 +1480,10 @@
                 "$ref": "#/components/schemas/NetworkProfileSpec"
               },
               "rollback_seconds": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -2185,7 +2218,7 @@
       "name": "MIT"
     },
     "title": "LinuxPilot API",
-    "version": "0.17.1"
+    "version": "0.17.2"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2204,7 +2237,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2227,7 +2259,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2250,7 +2281,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2273,7 +2303,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2463,7 +2492,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2501,7 +2529,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2523,7 +2550,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2546,13 +2572,23 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
         "summary": "Bounded container stdout/stderr logs",
         "x-required-permission": "docker.read"
-      }
+      },
+      "parameters": [
+        {
+          "description": "Docker container ID or name",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/files": {
       "get": {
@@ -2569,7 +2605,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2592,7 +2627,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2615,7 +2649,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2728,7 +2761,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2774,7 +2806,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2797,15 +2828,36 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
         "summary": "Inspect metadata and UTF-8 content for a stored file revision",
         "x-required-permission": "files.read"
-      }
+      },
+      "parameters": [
+        {
+          "description": "Stored file revision identifier",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ]
     },
     "/files/revisions/{id}/restore": {
+      "parameters": [
+        {
+          "description": "Stored file revision identifier",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
       "post": {
         "responses": {
           "200": {
@@ -2866,7 +2918,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2889,7 +2940,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2934,7 +2984,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -2957,12 +3006,22 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
         "summary": "Detailed status and output for one operation job"
-      }
+      },
+      "parameters": [
+        {
+          "description": "Operation job UUID",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/logs": {
       "get": {
@@ -2979,7 +3038,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3002,7 +3060,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3025,7 +3082,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3048,7 +3104,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3071,7 +3126,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3117,7 +3171,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3170,13 +3223,16 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Success"
+          "202": {
+            "description": "Accepted and queued"
           },
           "401": {
             "$ref": "#/components/responses/Error"
           },
           "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           }
         },
@@ -3204,7 +3260,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3227,7 +3282,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3273,7 +3327,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3296,7 +3349,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3319,7 +3371,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3342,13 +3393,23 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
         "summary": "Detailed dpkg metadata for a package",
         "x-required-permission": "packages.read"
-      }
+      },
+      "parameters": [
+        {
+          "description": "Debian package name",
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/processes": {
       "get": {
@@ -3365,7 +3426,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3388,7 +3448,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3411,7 +3470,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3434,7 +3492,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3457,13 +3514,23 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
         "summary": "Dependencies and unit file state for a systemd unit",
         "x-required-permission": "services.read"
-      }
+      },
+      "parameters": [
+        {
+          "description": "Systemd service or timer unit name",
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/sessions": {
       "delete": {
@@ -3500,7 +3567,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3522,7 +3588,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3576,12 +3641,11 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
-        "summary": "Export sanitized configuration backup JSON bundle",
-        "x-required-permission": "settings.manage"
+        "summary": "Export sanitized configuration backup JSON bundle (requires settings.manage and audit.read)",
+        "x-required-permission": "settings.manage, audit.read"
       }
     },
     "/settings/restore": {
@@ -3665,7 +3729,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3688,7 +3751,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3711,7 +3773,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3734,7 +3795,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3757,7 +3817,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3780,13 +3839,23 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
         "summary": "Authorized SSH public keys for a regular user",
         "x-required-permission": "users.modify"
-      }
+      },
+      "parameters": [
+        {
+          "description": "Regular Linux account name",
+          "in": "path",
+          "name": "username",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/ws/jobs": {
       "get": {
@@ -3803,7 +3872,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3825,7 +3893,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3848,7 +3915,6 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
@@ -3871,11 +3937,10 @@
         },
         "security": [
           {
-            "csrfHeader": [],
             "sessionCookie": []
           }
         ],
-        "summary": "WebSocket bridge to a restricted non-root helper POSIX PTY session",
+        "summary": "WebSocket bridge to a helper POSIX PTY session",
         "x-required-permission": "terminal.access"
       }
     }

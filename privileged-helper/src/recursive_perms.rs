@@ -214,17 +214,25 @@ fn collect_preflight(file_root: &Path, path: &str) -> anyhow::Result<Vec<Collect
         "Special files (FIFOs, sockets, devices) are prohibited"
     );
 
-    let (_, target_dir) = open_dir_nofollow(&curr_dir, target_name)?;
+    let (_, _target_dir) = open_dir_nofollow(&curr_dir, target_name)?;
+    drop(_target_dir);
+    drop(curr_dir);
     let mut collected = vec![CollectedEntry {
         segments: target_segments.clone(),
         kind: EntryKind::Dir,
     }];
 
-    // Iterative DFS stack: `(opened_dir, path_segments, depth_below_target)`.
-    let mut stack: Vec<(Dir, Vec<OsString>, usize)> = vec![(target_dir, target_segments, 0)];
+    // Iterative DFS stack storing only relative path segments + depth so at most
+    // 2 directory FDs are ever open simultaneously (avoiding EMFILE on wide trees).
+    let mut stack: Vec<(Vec<OsString>, usize)> = vec![(target_segments, 0)];
 
-    while let Some((dir, dir_segments, depth)) = stack.pop() {
-        let mut child_dirs: Vec<(Dir, Vec<OsString>, usize)> = Vec::new();
+    while let Some((dir_segments, depth)) = stack.pop() {
+        let mut dir = open_root_dir(file_root)?;
+        for seg in &dir_segments {
+            let (_, next_dir) = open_dir_nofollow(&dir, seg)?;
+            dir = next_dir;
+        }
+        let mut child_dirs: Vec<(Vec<OsString>, usize)> = Vec::new();
         for entry_res in dir.entries()? {
             let entry = entry_res?;
             let name = entry.file_name();
@@ -267,20 +275,20 @@ fn collect_preflight(file_root: &Path, path: &str) -> anyhow::Result<Vec<Collect
                     collected.len() < MAX_RECURSIVE_ENTRIES,
                     "Recursive operation exceeds maximum of {MAX_RECURSIVE_ENTRIES} entries; aborting without changes"
                 );
-                let (_, sub_dir) = open_dir_nofollow(&dir, &name)?;
+                // Verify non-symlink directory traversal up front, then close immediately.
+                let _ = open_dir_nofollow(&dir, &name)?;
                 collected.push(CollectedEntry {
                     segments: child_segments.clone(),
                     kind: EntryKind::Dir,
                 });
-                child_dirs.push((sub_dir, child_segments, child_depth));
+                child_dirs.push((child_segments, child_depth));
             } else {
                 anyhow::bail!(
                     "Special file (FIFO, socket, or device) encountered during recursive traversal; aborting without changes"
                 );
             }
         }
-        // Push in reverse so DFS visits in directory listing order while keeping at most
-        // MAX_RECURSIVE_DEPTH directories open simultaneously.
+        drop(dir);
         while let Some(next) = child_dirs.pop() {
             stack.push(next);
         }

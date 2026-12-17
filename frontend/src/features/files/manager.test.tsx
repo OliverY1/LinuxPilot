@@ -579,4 +579,46 @@ describe("file manager", () => {
     fireEvent.click(screen.getByRole("button", { name: "Managed files" }));
     await waitFor(() => expect(scopes).toContain("managed"));
   });
+
+  it("keeps sidebar and Managed files reachable when home root listing fails", async () => {
+    vi.spyOn(apiClient, "api").mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://test");
+      if (url.pathname === "/files") {
+        const scope = url.searchParams.get("scope") ?? "managed";
+        if (scope === "home") {
+          throw new Error("Helper unavailable");
+        }
+        return {
+          path: ".",
+          root: "/srv/linuxpilot/files",
+          scope: "managed",
+          entries: TREE["."],
+          truncated: false,
+        } satisfies FileList as never;
+      }
+      return [] as never;
+    });
+    const auth: Auth = {
+      username: "alice",
+      uid: 1000,
+      can_administer: true,
+      administrator: true,
+      permissions: ADMIN,
+      csrf: "csrf",
+    };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SessionContext.Provider value={{ auth, refresh: () => {} }}>
+          <ActionsProvider>
+            <Files />
+          </ActionsProvider>
+        </SessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    const fallbackBtn = await screen.findByRole("button", {
+      name: "Open Managed files",
+    });
+    fireEvent.click(fallbackBtn);
+    await waitFor(() => expect(names()).toHaveLength(3));
+  });
 });

@@ -29,6 +29,7 @@ const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const MAX_PROFILE_BYTES: usize = 64 * 1024;
 const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 const DROPIN_PREFIX: &str = "99-linuxpilot-";
+const NETWORKD_DROPIN_PREFIX: &str = "00-linuxpilot-";
 
 #[derive(Debug, Clone)]
 pub struct BackendRoots {
@@ -82,7 +83,12 @@ fn unsupported_reason_for(backend: PersistentNetworkBackend) -> Option<&'static 
 }
 
 fn match_managed_filename(backend: PersistentNetworkBackend, name: &str) -> Option<String> {
-    let rest = name.strip_prefix(DROPIN_PREFIX)?;
+    let prefix = if backend == PersistentNetworkBackend::SystemdNetworkd {
+        NETWORKD_DROPIN_PREFIX
+    } else {
+        DROPIN_PREFIX
+    };
+    let rest = name.strip_prefix(prefix)?;
     let iface = match backend {
         PersistentNetworkBackend::Netplan => rest.strip_suffix(".yaml")?,
         PersistentNetworkBackend::SystemdNetworkd => rest.strip_suffix(".network")?,
@@ -480,19 +486,33 @@ async fn run_transient(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+        mut reader: R,
+        limit: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            if out.len() < limit {
+                let take = n.min(limit - out.len());
+                out.extend_from_slice(&chunk[..take]);
+            }
+        }
+        Ok(out)
+    }
     let out = child.stdout.take().expect("piped stdout");
     let err = child.stderr.take().expect("piped stderr");
     let res = tokio::time::timeout(timeout, async {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut out_r = out.take(MAX_COMMAND_OUTPUT as u64);
-        let mut err_r = err.take(64 * 1024);
         let (r1, r2) = tokio::join!(
-            out_r.read_to_end(&mut stdout),
-            err_r.read_to_end(&mut stderr)
+            read_bounded(out, MAX_COMMAND_OUTPUT),
+            read_bounded(err, 64 * 1024),
         );
-        r1?;
-        r2?;
+        let stdout = r1?;
+        let stderr = r2?;
         let status = child.wait().await?;
         let code = status.code().unwrap_or(-1);
         let combined = if stderr.is_empty() { stdout } else { stderr };
@@ -601,13 +621,9 @@ async fn apply_backend_live(
             if let Some(ifreload) = ifreload_bin() {
                 run_transient_checked(ifreload, &["-a"], Duration::from_secs(20), "ifreload -a")
                     .await
-            } else if let (Some(ifdown), Some(ifup)) = (ifdown_bin(), ifup_bin()) {
-                let _ = run_transient(
-                    ifdown,
-                    &["--force", "--", interface],
-                    Duration::from_secs(15),
-                )
-                .await;
+            } else if let Some(ifup) = ifup_bin() {
+                // Note: `ifdown --force` is executed BEFORE modifying/removing the drop-in
+                // file in `apply()` / `restore()` so ifdown reads the old stanza.
                 if !removing {
                     run_transient_checked(
                         ifup,
@@ -640,7 +656,16 @@ async fn apply_backend_live(
                     Duration::from_secs(15),
                     "nmcli connection reload",
                 )
-                .await
+                .await?;
+                // Best-effort reconnect to reactivate any remaining lower-priority profile
+                // on this interface so rollback/delete does not strand the host offline.
+                let _ = run_transient(
+                    bin,
+                    &["device", "connect", interface],
+                    Duration::from_secs(15),
+                )
+                .await;
+                Ok(())
             } else {
                 let file_path = expected_dropin_path(backend, interface)
                     .ok_or_else(|| anyhow::anyhow!("Invalid NetworkManager drop-in path"))?;
@@ -740,6 +765,20 @@ pub async fn apply(
         }
         None => (None, write_mode),
     };
+
+    // On classic Debian ifupdown (without ifreload), bring the interface down
+    // BEFORE overwriting or deleting the drop-in so ifdown reads the old stanza.
+    if backend == PersistentNetworkBackend::Ifupdown
+        && ifreload_bin().is_none()
+        && let Some(ifdown) = ifdown_bin()
+    {
+        let _ = run_transient(
+            ifdown,
+            &["--force", "--", &profile.interface],
+            Duration::from_secs(15),
+        )
+        .await;
+    }
 
     restore_file_in_dir(dir_path, &filename, next_content.as_deref(), write_mode)?;
 
@@ -843,6 +882,17 @@ pub async fn restore(
     mode: u32,
 ) -> anyhow::Result<()> {
     let (dir, filename) = validate_restore_target(backend, interface, path)?;
+    if backend == PersistentNetworkBackend::Ifupdown
+        && ifreload_bin().is_none()
+        && let Some(ifdown) = ifdown_bin()
+    {
+        let _ = run_transient(
+            ifdown,
+            &["--force", "--", interface],
+            Duration::from_secs(15),
+        )
+        .await;
+    }
     restore_file_in_dir(Path::new(dir), &filename, previous_content, mode)?;
     apply_backend_live(backend, interface, previous_content.is_none()).await
 }
@@ -937,7 +987,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            roots.networkd_dir.join("99-linuxpilot-ens3.network"),
+            roots.networkd_dir.join("00-linuxpilot-ens3.network"),
             &nd_rendered,
         )
         .unwrap();
@@ -1185,7 +1235,7 @@ mod tests {
             restore(
                 PersistentNetworkBackend::Netplan,
                 "eth0",
-                "/etc/systemd/network/99-linuxpilot-eth0.network",
+                "/etc/systemd/network/00-linuxpilot-eth0.network",
                 None,
                 0o600,
             )

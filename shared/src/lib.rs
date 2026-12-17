@@ -424,21 +424,28 @@ pub const PROTECTED_MOUNT_TARGETS: &[&str] = &[
     "/snap",
 ];
 pub fn is_protected_mount_target(path: &str) -> bool {
-    let normalized = if path.len() > 1 {
-        path.trim_end_matches('/')
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let normalized = if parts.is_empty() {
+        "/".to_string()
     } else {
-        path
+        format!("/{}", parts.join("/"))
     };
-    PROTECTED_MOUNT_TARGETS.contains(&normalized)
+    PROTECTED_MOUNT_TARGETS.contains(&normalized.as_str())
 }
 /// Clean absolute mount path (no traversal, whitespace, control characters, or shell characters).
 pub fn valid_mount_target(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 256
         && path.starts_with('/')
-        && !path.contains("..")
         && (path == "/" || !path.ends_with('/'))
-        && !path.contains("//")
+        && (path == "/"
+            || path
+                .split('/')
+                .skip(1)
+                .all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
         && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/_.-+".contains(&b))
@@ -831,12 +838,27 @@ impl NetworkProfileSpec {
                 "Address must be a non-loopback, non-link-local IPv4/IPv6 CIDR (e.g. 192.168.1.50/24)",
             );
         }
+        let has_v4_addr = self.addresses.iter().any(|a| {
+            a.split_once('/')
+                .and_then(|(ip, _)| ip.parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_ipv4())
+        });
+        let has_v6_addr = self.addresses.iter().any(|a| {
+            a.split_once('/')
+                .and_then(|(ip, _)| ip.parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_ipv6())
+        });
         if let Some(gw4) = &self.gateway4 {
             let Ok(std::net::IpAddr::V4(v4)) = gw4.parse::<std::net::IpAddr>() else {
                 return Err("IPv4 gateway must be a valid IPv4 address");
             };
             if v4.is_unspecified() || v4.is_loopback() || v4.is_multicast() {
                 return Err("IPv4 gateway must be a unicast non-loopback address");
+            }
+            if self.dhcp4 || !has_v4_addr {
+                return Err(
+                    "IPv4 gateway requires at least one static IPv4 address and DHCPv4 disabled",
+                );
             }
         }
         if let Some(gw6) = &self.gateway6 {
@@ -849,6 +871,11 @@ impl NetworkProfileSpec {
                 || is_ipv6_link_local(v6)
             {
                 return Err("IPv6 gateway must be a unicast non-link-local address");
+            }
+            if self.dhcp6 || !has_v6_addr {
+                return Err(
+                    "IPv6 gateway requires at least one static IPv6 address and DHCPv6 disabled",
+                );
             }
         }
         if self.nameservers.len() > 8 {
@@ -889,7 +916,7 @@ pub fn network_profile_path(
         }
         PersistentNetworkBackend::SystemdNetworkd => Some((
             "/etc/systemd/network",
-            format!("99-linuxpilot-{interface}.network"),
+            format!("00-linuxpilot-{interface}.network"),
         )),
         PersistentNetworkBackend::Ifupdown => {
             if interface.contains('.') {
@@ -1200,6 +1227,16 @@ pub fn render_network_profile(
             } else {
                 "disabled"
             };
+            if !v4_dns.is_empty() && v4_method == "disabled" {
+                return Err(
+                    "IPv4 DNS nameservers cannot be set when IPv4 is disabled in NetworkManager",
+                );
+            }
+            if !v6_dns.is_empty() && v6_method == "disabled" {
+                return Err(
+                    "IPv6 DNS nameservers cannot be set when IPv6 is disabled in NetworkManager",
+                );
+            }
             let uuid = nm_connection_uuid(&spec.interface);
             let mut out = String::from("# Managed by LinuxPilot — do not edit manually\n");
             out.push_str("[connection]\n");
@@ -2960,13 +2997,23 @@ pub fn valid_name(name: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
-pub fn valid_service(name: &str) -> bool {
-    name.ends_with(".service")
-        && name.len() <= 128
-        && !name.starts_with('-')
-        && name
+fn valid_unit_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && !stem.starts_with(['-', '.'])
+        && !stem.contains("..")
+        && stem
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_@.-".contains(&c))
+}
+pub fn valid_service(name: &str) -> bool {
+    name.len() <= 128 && name.strip_suffix(".service").is_some_and(valid_unit_stem)
+}
+pub fn valid_unit(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .strip_suffix(".service")
+            .or_else(|| name.strip_suffix(".timer"))
+            .is_some_and(valid_unit_stem)
 }
 /// The state of a package transaction, as the helper reports it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3884,7 +3931,7 @@ mod tests {
         );
         assert_eq!(
             expected_dropin_path(PersistentNetworkBackend::SystemdNetworkd, "eth0").as_deref(),
-            Some("/etc/systemd/network/99-linuxpilot-eth0.network")
+            Some("/etc/systemd/network/00-linuxpilot-eth0.network")
         );
         assert_eq!(
             expected_dropin_path(PersistentNetworkBackend::Ifupdown, "eth0").as_deref(),
@@ -4057,5 +4104,58 @@ mod tests {
         };
         assert!(rec_acl.validate_input().is_ok());
         assert_eq!(rec_acl.target(), "site (recursive)");
+    }
+
+    #[test]
+    fn unit_mount_and_network_profile_edge_cases_are_validated() {
+        assert!(valid_service("nginx.service"));
+        assert!(!valid_service(".service"));
+        assert!(!valid_service("..service"));
+        assert!(!valid_service("a..b.service"));
+        assert!(!valid_service("backup.timer"));
+        assert!(valid_unit("nginx.service"));
+        assert!(valid_unit("backup.timer"));
+        assert!(!valid_unit(".timer"));
+        assert!(!valid_unit("..timer"));
+
+        assert!(!valid_mount_target("/."));
+        assert!(!valid_mount_target("/etc/."));
+        assert!(!valid_mount_target("/./boot"));
+        assert!(is_protected_mount_target("//"));
+        assert!(is_protected_mount_target("/."));
+        assert!(is_protected_mount_target("/etc/."));
+        assert!(is_protected_mount_target("/./boot"));
+
+        let dhcp_with_gw = NetworkProfileSpec {
+            interface: "eth0".into(),
+            dhcp4: true,
+            dhcp6: false,
+            addresses: vec![],
+            gateway4: Some("192.168.1.1".into()),
+            gateway6: None,
+            nameservers: vec![],
+            search_domains: vec![],
+            mtu: None,
+        };
+        assert!(dhcp_with_gw.validate(false).is_err());
+
+        let v6_only_with_v4_dns = NetworkProfileSpec {
+            interface: "eth0".into(),
+            dhcp4: false,
+            dhcp6: true,
+            addresses: vec![],
+            gateway4: None,
+            gateway6: None,
+            nameservers: vec!["1.1.1.1".into()],
+            search_domains: vec![],
+            mtu: None,
+        };
+        assert!(
+            render_network_profile(
+                PersistentNetworkBackend::NetworkManager,
+                &v6_only_with_v4_dns
+            )
+            .is_err()
+        );
     }
 }

@@ -64,7 +64,7 @@ impl IpNet {
             let ip: IpAddr = trimmed
                 .parse()
                 .map_err(|_| anyhow::anyhow!("Invalid IP in trusted_proxies: {trimmed}"))?;
-            Ok(match ip {
+            Ok(match ip.to_canonical() {
                 IpAddr::V4(addr) => Self::V4(addr, 32),
                 IpAddr::V6(addr) => Self::V6(addr, 128),
             })
@@ -72,7 +72,7 @@ impl IpNet {
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
-        match (*self, ip) {
+        match (*self, ip.to_canonical()) {
             (Self::V4(net, prefix), IpAddr::V4(addr)) => {
                 let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
                 (u32::from(addr) & mask) == u32::from(net)
@@ -166,7 +166,7 @@ impl Config {
     /// rightmost untrusted valid IP address so spoofed left-side entries
     /// cannot bypass rate limits.
     pub fn resolve_client_ip(&self, peer: Option<IpAddr>, x_forwarded_for: Option<&str>) -> String {
-        let Some(peer_ip) = peer else {
+        let Some(peer_ip) = peer.map(|ip| ip.to_canonical()) else {
             return "local".into();
         };
         if self.trusted_proxies.is_empty() {
@@ -186,10 +186,11 @@ impl Config {
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(ip) = trimmed.parse::<IpAddr>() else {
+            let Ok(raw_ip) = trimmed.parse::<IpAddr>() else {
                 // Malformed X-Forwarded-For chain: refuse to trust earlier hops.
                 return peer_ip.to_string();
             };
+            let ip = raw_ip.to_canonical();
             last_valid = ip;
             if !is_trusted(ip) {
                 return ip.to_string();
@@ -312,6 +313,16 @@ mod tests {
         assert_eq!(
             cfg.resolve_client_ip(Some(loopback), Some("203.0.113.42, garbage")),
             "127.0.0.1"
+        );
+
+        // IPv4-mapped IPv6 peer matches IPv4 trusted_proxies on dual-stack sockets.
+        let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert_eq!(
+            cfg.resolve_client_ip(
+                Some(mapped_loopback),
+                Some("203.0.113.55, ::ffff:10.10.0.9")
+            ),
+            "203.0.113.55"
         );
     }
 }

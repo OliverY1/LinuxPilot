@@ -142,11 +142,19 @@ fn atomic_write_bytes(
     data: &[u8],
 ) -> Result<(), HelperResponse> {
     use cap_std::fs::MetadataExt;
-    let existing_mode = parent
-        .symlink_metadata(name)
-        .ok()
-        .filter(|m| m.is_file())
-        .map(|m| m.mode() & 0o777);
+    let existing_mode = match parent.symlink_metadata(name) {
+        Ok(m) if m.is_symlink() => {
+            return Err(err_resp(
+                codes::BAD_REQUEST,
+                "Refusing to overwrite a symbolic link",
+            ));
+        }
+        Ok(m) if m.is_dir() => {
+            return Err(err_resp(codes::BAD_REQUEST, "Cannot overwrite a directory"));
+        }
+        Ok(m) if m.is_file() => Some(m.mode() & 0o777),
+        _ => None,
+    };
     let mode = existing_mode.unwrap_or(0o644);
     let suffix = crate::sessions::random_token()
         .map(|t| t[..16].to_string())
@@ -547,19 +555,33 @@ pub async fn execute(username: &str, expected_uid: u32, action: UserFsAction) ->
             "Failed writing to filesystem worker",
         );
     }
+    async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(
+        mut reader: R,
+        limit: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            if out.len() < limit {
+                let take = n.min(limit - out.len());
+                out.extend_from_slice(&chunk[..take]);
+            }
+        }
+        Ok(out)
+    }
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let result = tokio::time::timeout(Duration::from_secs(20), async {
-        let mut buf = Vec::new();
-        let mut err_buf = Vec::new();
-        let mut out_reader = stdout.take((MAX_WORKER_RESPONSE + 1) as u64);
-        let mut err_reader = stderr.take(4096);
         let (r1, r2) = tokio::join!(
-            out_reader.read_to_end(&mut buf),
-            err_reader.read_to_end(&mut err_buf)
+            drain_bounded(stdout, MAX_WORKER_RESPONSE + 1),
+            drain_bounded(stderr, 4096)
         );
-        r1?;
-        r2?;
+        let buf = r1?;
+        let err_buf = r2?;
         let status = child.wait().await?;
         Ok::<_, anyhow::Error>((buf, err_buf, status))
     })
@@ -657,6 +679,30 @@ fn is_virtual_fs(parts: &[String]) -> bool {
     )
 }
 
+fn target_resolves_to_virtual_fs(base: &Path, target: &Path, parts: &[String]) -> bool {
+    if is_virtual_fs(parts) {
+        return true;
+    }
+    let Ok(canon_base) = std::fs::canonicalize(base) else {
+        return false;
+    };
+    let check_path = |p: &Path| -> bool {
+        if let Ok(canon) = std::fs::canonicalize(p)
+            && let Ok(rel) = canon.strip_prefix(&canon_base)
+            && let Some(Component::Normal(first)) = rel.components().next()
+        {
+            return matches!(first.to_str(), Some("proc" | "sys" | "dev"));
+        }
+        false
+    };
+    if let Some(parent) = target.parent()
+        && check_path(parent)
+    {
+        return true;
+    }
+    check_path(target)
+}
+
 fn is_protected_top_level(parts: &[String]) -> bool {
     parts.is_empty() || (parts.len() == 1 && PROTECTED_TOP_LEVEL.contains(&parts[0].as_str()))
 }
@@ -706,6 +752,12 @@ fn atomic_write_root_bytes(target: &Path, data: &[u8]) -> Result<(), HelperRespo
         .parent()
         .ok_or_else(|| err_resp(codes::BAD_REQUEST, "A file path is required"))?;
     let existing = match std::fs::symlink_metadata(target) {
+        Ok(m) if m.is_symlink() => {
+            return Err(err_resp(
+                codes::BAD_REQUEST,
+                "Refusing to overwrite a symbolic link",
+            ));
+        }
         Ok(m) if m.is_dir() => {
             return Err(err_resp(codes::BAD_REQUEST, "Cannot overwrite a directory"));
         }
@@ -725,9 +777,8 @@ fn atomic_write_root_bytes(target: &Path, data: &[u8]) -> Result<(), HelperRespo
         .map_err(map_io_error)?;
     let res = (|| -> std::io::Result<()> {
         file.write_all(data)?;
-        if let Some((_, uid, gid)) = existing
-            && unsafe { libc::geteuid() } == 0
-        {
+        if unsafe { libc::geteuid() } == 0 {
+            let (uid, gid) = existing.map(|(_, u, g)| (u, g)).unwrap_or((0, 0));
             // SAFETY: `file` is a valid open file descriptor owned by this process.
             if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -830,7 +881,7 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
             if parts.is_empty() {
                 return err_resp(codes::BAD_REQUEST, "A file path is required");
             }
-            if is_virtual_fs(&parts) {
+            if target_resolves_to_virtual_fs(base, &target, &parts) {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Modifying /proc, /sys, or /dev from the file manager is not permitted",
@@ -872,7 +923,7 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
             if parts.is_empty() {
                 return err_resp(codes::BAD_REQUEST, "A directory path is required");
             }
-            if is_virtual_fs(&parts) {
+            if target_resolves_to_virtual_fs(base, &target, &parts) {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Modifying /proc, /sys, or /dev from the file manager is not permitted",
@@ -880,6 +931,22 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
             }
             if let Err(e) = std::fs::create_dir(&target) {
                 return map_io_error(e);
+            }
+            if unsafe { libc::geteuid() } == 0 {
+                use std::os::fd::AsRawFd;
+                use std::os::unix::fs::OpenOptionsExt as UnixOpenOptionsExt;
+                if let Ok(dir_fd) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                    .open(&target)
+                {
+                    let fd = dir_fd.as_raw_fd();
+                    // SAFETY: `fd` is a freshly created directory opened with O_DIRECTORY|O_NOFOLLOW.
+                    unsafe {
+                        let _ = libc::fchown(fd, 0, 0);
+                        let _ = libc::fchmod(fd, 0o755);
+                    }
+                }
             }
             ok_resp(json!({"ok": true}))
         }
@@ -904,7 +971,10 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
                     "Renaming top-level system directories is not permitted",
                 );
             }
-            if to_parts.is_empty() || is_virtual_fs(&from_parts) || is_virtual_fs(&to_parts) {
+            if to_parts.is_empty()
+                || target_resolves_to_virtual_fs(base, &from_path, &from_parts)
+                || target_resolves_to_virtual_fs(base, &to_path, &to_parts)
+            {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Modifying /proc, /sys, or /dev from the file manager is not permitted",
@@ -942,7 +1012,7 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
                     "Source and destination paths are required",
                 );
             }
-            if is_virtual_fs(&to_parts) {
+            if target_resolves_to_virtual_fs(base, &to_path, &to_parts) {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Modifying /proc, /sys, or /dev from the file manager is not permitted",
@@ -971,7 +1041,7 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
                     "Deleting top-level system directories is not permitted",
                 );
             }
-            if is_virtual_fs(&parts) {
+            if target_resolves_to_virtual_fs(base, &target, &parts) {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Modifying /proc, /sys, or /dev from the file manager is not permitted",
@@ -1026,7 +1096,7 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
             if parts.is_empty() {
                 return err_resp(codes::BAD_REQUEST, "A file path is required");
             }
-            if is_virtual_fs(&parts) {
+            if target_resolves_to_virtual_fs(base, &target, &parts) {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Modifying /proc, /sys, or /dev from the file manager is not permitted",
@@ -1243,5 +1313,32 @@ mod tests {
             },
         );
         assert!(!esc.ok && esc.code == codes::BAD_REQUEST);
+
+        // Symlink overwrite is refused and symlink into virtual fs is rejected.
+        std::fs::create_dir_all(base.join("proc")).unwrap();
+        std::fs::write(base.join("etc/real.conf"), "keep").unwrap();
+        std::os::unix::fs::symlink(base.join("etc/real.conf"), base.join("etc/link.conf")).unwrap();
+        let sym_write = run_root_action_in_base(
+            base,
+            UserFsAction::Write {
+                path: "etc/link.conf".into(),
+                content: "clobber".into(),
+                expected_sha256: None,
+                create_only: false,
+            },
+        );
+        assert!(!sym_write.ok && sym_write.code == codes::BAD_REQUEST);
+
+        std::os::unix::fs::symlink(base.join("proc"), base.join("etc/proc-link")).unwrap();
+        let virt_write = run_root_action_in_base(
+            base,
+            UserFsAction::Write {
+                path: "etc/proc-link/sysrq".into(),
+                content: "b".into(),
+                expected_sha256: None,
+                create_only: false,
+            },
+        );
+        assert!(!virt_write.ok && virt_write.code == codes::BAD_REQUEST);
     }
 }

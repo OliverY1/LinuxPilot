@@ -38,8 +38,8 @@ pub async fn services() -> ApiResult<Value> {
     ))
 }
 pub async fn details(name: &str) -> ApiResult<Value> {
-    if !linuxpilot_shared::valid_service(name) {
-        return Err(ApiError::bad("Invalid service unit name"));
+    if !linuxpilot_shared::valid_unit(name) {
+        return Err(ApiError::bad("Invalid systemd unit name"));
     }
     let c = zbus::Connection::system()
         .await
@@ -52,10 +52,17 @@ pub async fn details(name: &str) -> ApiResult<Value> {
     )
     .await
     .map_err(|_| ApiError::unsupported("systemd is unavailable"))?;
-    let path: OwnedObjectPath = manager
-        .call("GetUnit", &(name,))
-        .await
-        .map_err(|_| ApiError::bad("Unit is not loaded"))?;
+    let path: OwnedObjectPath = manager.call("GetUnit", &(name,)).await.map_err(|e| {
+        if e.to_string().contains("NoSuchUnit") {
+            ApiError(
+                axum::http::StatusCode::NOT_FOUND,
+                "not_found",
+                "Unit is not loaded".into(),
+            )
+        } else {
+            ApiError::bad("Unit is not loaded")
+        }
+    })?;
     let unit = zbus::Proxy::new(
         &c,
         "org.freedesktop.systemd1",

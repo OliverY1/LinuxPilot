@@ -13,6 +13,7 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     path::Path,
+    process::Stdio,
     time::Duration,
 };
 use tokio::{
@@ -59,7 +60,7 @@ fn set_window_size(fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {
     Ok(())
 }
 
-fn open_pty_pair(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+fn open_pty_pair(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd, String)> {
     // SAFETY: standard POSIX PTY creation sequence on Linux.
     unsafe {
         let master_raw = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
@@ -77,6 +78,9 @@ fn open_pty_pair(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         if libc::ptsname_r(master.as_raw_fd(), name_buf.as_mut_ptr(), name_buf.len()) != 0 {
             return Err(io::Error::last_os_error());
         }
+        let slave_path = std::ffi::CStr::from_ptr(name_buf.as_ptr())
+            .to_string_lossy()
+            .into_owned();
         let slave_raw = libc::open(
             name_buf.as_ptr(),
             libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
@@ -86,7 +90,7 @@ fn open_pty_pair(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         }
         let slave = OwnedFd::from_raw_fd(slave_raw);
         set_window_size(master.as_raw_fd(), cols, rows)?;
-        Ok((master, slave))
+        Ok((master, slave, slave_path))
     }
 }
 
@@ -196,26 +200,20 @@ fn validate_shell_and_home(account: &nss::Account, allow_root: bool) -> Result<(
     Ok(())
 }
 
-async fn write_pty_all(master: &AsyncFd<OwnedFd>, mut data: &[u8]) -> io::Result<()> {
-    while !data.is_empty() {
-        let mut guard = master.writable().await?;
-        match guard.try_io(|inner| {
-            let fd = inner.get_ref().as_raw_fd();
-            // SAFETY: `data` is a valid byte slice for the duration of this write.
-            let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
-            if n < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(n as usize)
-            }
-        }) {
-            Ok(Ok(0)) => return Err(io::Error::new(io::ErrorKind::WriteZero, "PTY write zero")),
-            Ok(Ok(n)) => data = &data[n..],
-            Ok(Err(e)) => return Err(e),
-            Err(_would_block) => continue,
-        }
+const MAX_PTY_WRITE_QUEUE: usize = 64 * 1024;
+const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+
+fn try_write_pty(fd: RawFd, data: &[u8]) -> io::Result<usize> {
+    // SAFETY: `data` is a valid byte slice for the duration of this write.
+    let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else if n == 0 {
+        Err(io::Error::new(io::ErrorKind::WriteZero, "PTY write zero"))
+    } else {
+        Ok(n as usize)
     }
-    Ok(())
 }
 
 fn try_read_pty(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
@@ -294,7 +292,7 @@ pub async fn serve(
     }
 
     let (cols, rows) = clamp_window_size(cols, rows);
-    let (master_fd, slave_fd) = match open_pty_pair(cols, rows) {
+    let (master_fd, slave_fd, slave_path) = match open_pty_pair(cols, rows) {
         Ok(pair) => pair,
         Err(e) => {
             tracing::error!(error = %e, "failed to allocate PTY");
@@ -335,60 +333,116 @@ pub async fn serve(
     } else {
         "/usr/local/bin:/usr/bin:/bin"
     };
-    let mut cmd = Command::new(&account.shell);
-    cmd.arg("-l")
-        .current_dir(&account.home)
-        .env_clear()
-        .env("TERM", "xterm-256color")
-        .env("HOME", &account.home)
-        .env("USER", &account.name)
-        .env("LOGNAME", &account.name)
-        .env("SHELL", &account.shell)
-        .env("PATH", term_path)
-        .env("LANG", "C.UTF-8")
-        .kill_on_drop(true);
 
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: runs in the single-threaded forked child immediately before `execve`,
-        // allocating no heap memory and calling only async-signal-safe syscalls.
-        unsafe {
-            cmd.as_std_mut().pre_exec(move || {
-                if libc::setsid() < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::ioctl(slave_raw, libc::TIOCSCTTY as _, 0) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                for target_fd in [0, 1, 2] {
-                    if slave_raw == target_fd {
-                        if libc::fcntl(target_fd, libc::F_SETFD, 0) < 0 {
-                            return Err(io::Error::last_os_error());
-                        }
-                    } else if libc::dup2(slave_raw, target_fd) < 0 {
+    // Prefer launching the interactive shell in a transient systemd unit bound
+    // to our allocated PTY slave so it escapes linuxpilot-helper.service's
+    // RestrictAddressFamilies, NoNewPrivileges, and ProtectKernelTunables.
+    let use_systemd_run =
+        Path::new(SYSTEMD_RUN).is_file() && Path::new("/run/systemd/system").is_dir();
+    let transient_unit = if use_systemd_run {
+        let suffix = crate::sessions::random_token()
+            .map(|t| t[..16].to_string())
+            .unwrap_or_else(|_| format!("{:016x}", std::process::id()));
+        Some(format!("linuxpilot-term-{suffix}.service"))
+    } else {
+        None
+    };
+
+    let mut cmd = if let Some(ref unit_name) = transient_unit {
+        let mut c = Command::new(SYSTEMD_RUN);
+        c.args([
+            "--wait",
+            "--quiet",
+            "--collect",
+            "--service-type=exec",
+            &format!("--unit={unit_name}"),
+            &format!(
+                "--description=LinuxPilot terminal session for {}",
+                account.name
+            ),
+            &format!("--property=User={}", account.name),
+            &format!("--property=WorkingDirectory={}", account.home),
+            &format!("--property=TTYPath={slave_path}"),
+            "--property=StandardInput=tty-force",
+            "--property=StandardOutput=tty",
+            "--property=StandardError=tty",
+            "--property=KillMode=control-group",
+            "--property=SendSIGHUP=yes",
+            "--setenv=TERM=xterm-256color",
+            &format!("--setenv=HOME={}", account.home),
+            &format!("--setenv=USER={}", account.name),
+            &format!("--setenv=LOGNAME={}", account.name),
+            &format!("--setenv=SHELL={}", account.shell),
+            &format!("--setenv=PATH={term_path}"),
+            "--setenv=LANG=C.UTF-8",
+            "--",
+            &account.shell,
+            "-l",
+        ])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+        c
+    } else {
+        let mut c = Command::new(&account.shell);
+        c.arg("-l")
+            .current_dir(&account.home)
+            .env_clear()
+            .env("TERM", "xterm-256color")
+            .env("HOME", &account.home)
+            .env("USER", &account.name)
+            .env("LOGNAME", &account.name)
+            .env("SHELL", &account.shell)
+            .env("PATH", term_path)
+            .env("LANG", "C.UTF-8")
+            .kill_on_drop(true);
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: runs in the single-threaded forked child immediately before `execve`,
+            // allocating no heap memory and calling only async-signal-safe syscalls.
+            unsafe {
+                c.as_std_mut().pre_exec(move || {
+                    if libc::setsid() < 0 {
                         return Err(io::Error::last_os_error());
                     }
-                }
-                if slave_raw > 2 {
-                    libc::close(slave_raw);
-                }
-                if master_raw > 2 {
-                    libc::close(master_raw);
-                }
-                if libc::setgroups(groups.len(), groups.as_ptr()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setgid(gid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::setuid(uid) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                libc::umask(0o022);
-                Ok(())
-            });
+                    if libc::ioctl(slave_raw, libc::TIOCSCTTY as _, 0) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    for target_fd in [0, 1, 2] {
+                        if slave_raw == target_fd {
+                            if libc::fcntl(target_fd, libc::F_SETFD, 0) < 0 {
+                                return Err(io::Error::last_os_error());
+                            }
+                        } else if libc::dup2(slave_raw, target_fd) < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                    if slave_raw > 2 {
+                        libc::close(slave_raw);
+                    }
+                    if master_raw > 2 {
+                        libc::close(master_raw);
+                    }
+                    if libc::setgroups(groups.len(), groups.as_ptr()) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::setgid(gid) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::setuid(uid) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    libc::umask(0o022);
+                    Ok(())
+                });
+            }
         }
-    }
+        c
+    };
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -405,8 +459,15 @@ pub async fn serve(
             return;
         }
     };
-    // Close parent's copy of the slave descriptor so EOF propagates cleanly on shell exit.
-    drop(slave_fd);
+    // For direct spawns, close the parent's slave fd immediately so EOF propagates
+    // cleanly on shell exit. For systemd-run spawns, hold `slave_fd` until after
+    // `systemd-run` opens `TTYPath` / exits so the PTY slave stays alive during startup.
+    let mut held_slave = if transient_unit.is_some() {
+        Some(slave_fd)
+    } else {
+        drop(slave_fd);
+        None
+    };
 
     if let Err(e) = set_nonblocking(master_fd.as_raw_fd()) {
         tracing::error!(error = %e, "failed to configure non-blocking PTY");
@@ -470,6 +531,7 @@ pub async fn serve(
     tokio::pin!(idle_sleep);
 
     let mut read_buf = [0u8; PTY_READ_CHUNK];
+    let mut write_queue: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
     let mut exit_reason = "exited";
     let mut exit_code: i32 = 0;
 
@@ -498,7 +560,23 @@ pub async fn serve(
                     Err(_would_block) => continue,
                 }
             }
-            incoming = lines.next_line() => {
+            ready_write = master_async.writable(), if !write_queue.is_empty() => {
+                let Ok(mut guard) = ready_write else { break };
+                let (slice, _) = write_queue.as_slices();
+                if slice.is_empty() {
+                    write_queue.make_contiguous();
+                    continue;
+                }
+                let write_res = guard.try_io(|inner| try_write_pty(inner.get_ref().as_raw_fd(), slice));
+                match write_res {
+                    Ok(Ok(n)) => {
+                        write_queue.drain(..n);
+                    }
+                    Ok(Err(_)) => break,
+                    Err(_would_block) => continue,
+                }
+            }
+            incoming = lines.next_line(), if write_queue.len() < MAX_PTY_WRITE_QUEUE => {
                 match incoming {
                     Ok(Some(line)) => {
                         let Some(frame) = parse_client_frame(&line) else {
@@ -509,9 +587,8 @@ pub async fn serve(
                             ClientFrame::Input { data_b64 } => {
                                 if let Some(bytes) = base64_decode(&data_b64)
                                     && bytes.len() <= MAX_INPUT_FRAME_BYTES
-                                    && write_pty_all(&master_async, &bytes).await.is_err()
                                 {
-                                    break;
+                                    write_queue.extend(bytes);
                                 }
                             }
                             ClientFrame::Resize { cols, rows } => {
@@ -526,6 +603,7 @@ pub async fn serve(
                 if let Ok(st) = status {
                     exit_code = st.code().unwrap_or(0);
                 }
+                held_slave.take();
                 // Drain any final buffered PTY output before emitting the exit frame.
                 for _ in 0..64 {
                     match try_read_pty(master_async.get_ref().as_raw_fd(), &mut read_buf) {
@@ -547,24 +625,47 @@ pub async fn serve(
         }
     }
 
-    // Terminate the session process group cleanly and reap the child process.
-    let child_pid = child.id();
-    if let Some(pid) = child_pid {
-        // SAFETY: sending SIGHUP to the child session's own process group (started by setsid).
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGHUP);
+    held_slave.take();
+    // Terminate the session cleanly and reap the child process / transient unit.
+    if let Some(ref unit_name) = transient_unit {
+        if Path::new(SYSTEMCTL).is_file() {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                Command::new(SYSTEMCTL)
+                    .args(["stop", unit_name])
+                    .env_clear()
+                    .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .status(),
+            )
+            .await;
         }
-    }
-    let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
-    if let Some(pid) = child_pid {
-        // SAFETY: ensure no orphaned subprocesses remain in the session process group.
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        let _ = child.kill().await;
+        if let Ok(Ok(st)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+            exit_code = st.code().unwrap_or(exit_code);
         }
-    }
-    let _ = child.kill().await;
-    if let Ok(Ok(st)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
-        exit_code = st.code().unwrap_or(exit_code);
+    } else {
+        let child_pid = child.id();
+        if let Some(pid) = child_pid {
+            // SAFETY: sending SIGHUP to the child session's own process group (started by setsid).
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGHUP);
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+        if let Some(pid) = child_pid {
+            // SAFETY: ensure no orphaned subprocesses remain in the session process group.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+        let _ = child.kill().await;
+        if let Ok(Ok(st)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+            exit_code = st.code().unwrap_or(exit_code);
+        }
     }
 
     let _ = write_json_line(
@@ -646,7 +747,7 @@ mod tests {
 
     #[test]
     fn allocates_and_resizes_posix_pty_pair() {
-        let (master, slave) = open_pty_pair(80, 24).unwrap();
+        let (master, slave, _slave_path) = open_pty_pair(80, 24).unwrap();
         set_window_size(master.as_raw_fd(), 120, 40).unwrap();
         set_nonblocking(master.as_raw_fd()).unwrap();
         drop(slave);

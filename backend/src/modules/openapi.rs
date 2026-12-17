@@ -2,17 +2,21 @@
 //! without additional macro or code-generation dependencies.
 use serde_json::{Map, Value, json};
 
-fn op(summary: &str, permission: Option<&str>, secured: bool) -> Value {
+fn op_with_csrf(summary: &str, permission: Option<&str>, secured: bool, csrf: bool) -> Value {
     let mut obj = Map::new();
     obj.insert("summary".into(), json!(summary));
     if let Some(perm) = permission {
         obj.insert("x-required-permission".into(), json!(perm));
     }
     if secured {
-        obj.insert(
-            "security".into(),
-            json!([{ "sessionCookie": [], "csrfHeader": [] }]),
-        );
+        if csrf {
+            obj.insert(
+                "security".into(),
+                json!([{ "sessionCookie": [], "csrfHeader": [] }]),
+            );
+        } else {
+            obj.insert("security".into(), json!([{ "sessionCookie": [] }]));
+        }
     }
     obj.insert(
         "responses".into(),
@@ -23,6 +27,24 @@ fn op(summary: &str, permission: Option<&str>, secured: bool) -> Value {
         }),
     );
     Value::Object(obj)
+}
+
+fn op(summary: &str, permission: Option<&str>, secured: bool) -> Value {
+    op_with_csrf(summary, permission, secured, true)
+}
+
+fn op_get(summary: &str, permission: Option<&str>, secured: bool) -> Value {
+    op_with_csrf(summary, permission, secured, false)
+}
+
+fn path_param(name: &str, description: &str, schema_type: &str) -> Value {
+    json!({
+        "name": name,
+        "in": "path",
+        "required": true,
+        "description": description,
+        "schema": { "type": schema_type }
+    })
 }
 
 fn op_body(summary: &str, permission: Option<&str>, schema_ref: &str) -> Value {
@@ -76,16 +98,16 @@ fn component_schemas(operation_names: &[&str]) -> Value {
         op_variant(
             "modify_user",
             &["username"],
-            json!({ "username": { "type": "string" }, "shell": { "type": "string" }, "comment": { "type": "string" } }),
+            json!({ "username": { "type": "string" }, "shell": { "type": ["string", "null"] }, "comment": { "type": ["string", "null"] } }),
         ),
         op_variant(
             "set_user_expiry",
             &["username"],
-            json!({ "username": { "type": "string" }, "expire_date": { "type": "string" } }),
+            json!({ "username": { "type": "string" }, "expire_date": { "type": ["string", "null"] } }),
         ),
         op_variant(
             "delete_user",
-            &["username", "remove_home"],
+            &["username"],
             json!({ "username": { "type": "string" }, "remove_home": { "type": "boolean" } }),
         ),
         op_variant(
@@ -160,7 +182,7 @@ fn component_schemas(operation_names: &[&str]) -> Value {
         ),
         op_variant(
             "packages",
-            &["action", "packages", "allow_removals"],
+            &["action"],
             json!({ "action": { "$ref": "#/components/schemas/PackageAction" }, "packages": { "type": "array", "items": { "type": "string" } }, "allow_removals": { "type": "array", "items": { "type": "string" } } }),
         ),
         op_variant(
@@ -186,22 +208,22 @@ fn component_schemas(operation_names: &[&str]) -> Value {
         op_variant(
             "firewall",
             &["change"],
-            json!({ "change": { "$ref": "#/components/schemas/FirewallChange" }, "rollback_seconds": { "type": "integer" } }),
+            json!({ "change": { "$ref": "#/components/schemas/FirewallChange" }, "rollback_seconds": { "type": ["integer", "null"] } }),
         ),
         op_variant(
             "ssh_config",
             &["settings"],
-            json!({ "settings": { "$ref": "#/components/schemas/SshConfigUpdate" }, "rollback_seconds": { "type": "integer" } }),
+            json!({ "settings": { "$ref": "#/components/schemas/SshConfigUpdate" }, "rollback_seconds": { "type": ["integer", "null"] } }),
         ),
         op_variant(
             "network",
             &["change"],
-            json!({ "change": { "$ref": "#/components/schemas/NetworkChange" }, "rollback_seconds": { "type": "integer" } }),
+            json!({ "change": { "$ref": "#/components/schemas/NetworkChange" }, "rollback_seconds": { "type": ["integer", "null"] } }),
         ),
         op_variant(
             "network_profile",
             &["profile"],
-            json!({ "profile": { "$ref": "#/components/schemas/NetworkProfileSpec" }, "delete": { "type": "boolean" }, "rollback_seconds": { "type": "integer" } }),
+            json!({ "profile": { "$ref": "#/components/schemas/NetworkProfileSpec" }, "delete": { "type": "boolean" }, "rollback_seconds": { "type": ["integer", "null"] } }),
         ),
         op_variant(
             "confirm_rollback",
@@ -502,8 +524,8 @@ fn component_schemas(operation_names: &[&str]) -> Value {
                         "direction": { "$ref": "#/components/schemas/FirewallDirection" },
                         "port": { "type": "string" },
                         "protocol": { "$ref": "#/components/schemas/FirewallProtocol" },
-                        "from": { "type": "string" },
-                        "comment": { "type": "string" }
+                        "from": { "type": ["string", "null"] },
+                        "comment": { "type": ["string", "null"] }
                     }
                 },
                 {
@@ -674,9 +696,9 @@ fn component_schemas(operation_names: &[&str]) -> Value {
                     "properties": {
                         "action": { "const": "add_route" },
                         "destination": { "type": "string" },
-                        "gateway": { "type": "string" },
+                        "gateway": { "type": ["string", "null"] },
                         "interface": { "type": "string" },
-                        "metric": { "type": "integer" }
+                        "metric": { "type": ["integer", "null"] }
                     }
                 },
                 {
@@ -685,9 +707,9 @@ fn component_schemas(operation_names: &[&str]) -> Value {
                     "properties": {
                         "action": { "const": "delete_route" },
                         "destination": { "type": "string" },
-                        "gateway": { "type": "string" },
+                        "gateway": { "type": ["string", "null"] },
                         "interface": { "type": "string" },
-                        "metric": { "type": "integer" }
+                        "metric": { "type": ["integer", "null"] }
                     }
                 }
             ]
@@ -784,7 +806,6 @@ fn component_schemas(operation_names: &[&str]) -> Value {
         json!({
             "type": "object",
             "required": ["operation"],
-            "discriminator": { "propertyName": "operation" },
             "properties": {
                 "operation": {
                     "type": "string",
@@ -908,12 +929,12 @@ pub fn document() -> Value {
         "/healthz".into(),
         json!({
             "servers": [{ "url": "/", "description": "Root-level unauthenticated readiness probe" }],
-            "get": op("Unauthenticated readiness probe returning status and LinuxPilot version", None, false)
+            "get": op_get("Unauthenticated readiness probe returning status and LinuxPilot version", None, false)
         }),
     );
     paths.insert(
         "/auth/status".into(),
-        json!({ "get": op("Authentication mode and helper socket availability", None, false) }),
+        json!({ "get": op_get("Authentication mode and helper socket availability", None, false) }),
     );
     paths.insert(
         "/auth/login".into(),
@@ -921,7 +942,7 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/auth/me".into(),
-        json!({ "get": op("Current session identity, permissions, and CSRF token", None, true) }),
+        json!({ "get": op_get("Current session identity, permissions, and CSRF token", None, true) }),
     );
     paths.insert(
         "/auth/administrative".into(),
@@ -936,7 +957,7 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/auth/2fa".into(),
-        json!({ "get": op("Two-factor authentication (TOTP) enrollment status and remaining recovery codes", None, true) }),
+        json!({ "get": op_get("Two-factor authentication (TOTP) enrollment status and remaining recovery codes", None, true) }),
     );
     paths.insert(
         "/auth/2fa/setup".into(),
@@ -956,51 +977,57 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/system".into(),
-        json!({ "get": op("Latest host metrics snapshot plus LinuxPilot version", Some("system.read"), true) }),
+        json!({ "get": op_get("Latest host metrics snapshot plus LinuxPilot version", Some("system.read"), true) }),
     );
     paths.insert(
         "/metrics".into(),
-        json!({ "get": op("Latest host metrics sample", Some("system.read"), true) }),
+        json!({ "get": op_get("Latest host metrics sample", Some("system.read"), true) }),
     );
     paths.insert(
         "/metrics/history".into(),
-        json!({ "get": op("Latest persisted historical metric samples", Some("system.read"), true) }),
+        json!({ "get": op_get("Latest persisted historical metric samples", Some("system.read"), true) }),
     );
     paths.insert(
         "/processes".into(),
-        json!({ "get": op("Snapshot of running OS processes", Some("processes.read"), true) }),
+        json!({ "get": op_get("Snapshot of running OS processes", Some("processes.read"), true) }),
     );
     paths.insert(
         "/users".into(),
-        json!({ "get": op("Local Linux account inventory", Some("users.read"), true) }),
+        json!({ "get": op_get("Local Linux account inventory", Some("users.read"), true) }),
     );
     paths.insert(
         "/users/{username}/ssh-keys".into(),
-        json!({ "get": op("Authorized SSH public keys for a regular user", Some("users.modify"), true) }),
+        json!({
+            "parameters": [path_param("username", "Regular Linux account name", "string")],
+            "get": op_get("Authorized SSH public keys for a regular user", Some("users.modify"), true)
+        }),
     );
     paths.insert(
         "/groups".into(),
-        json!({ "get": op("Local Linux group inventory", Some("groups.read"), true) }),
+        json!({ "get": op_get("Local Linux group inventory", Some("groups.read"), true) }),
     );
     paths.insert(
         "/services".into(),
-        json!({ "get": op("Loaded systemd service and timer units", Some("services.read"), true) }),
+        json!({ "get": op_get("Loaded systemd service and timer units", Some("services.read"), true) }),
     );
     paths.insert(
         "/services/{name}".into(),
-        json!({ "get": op("Dependencies and unit file state for a systemd unit", Some("services.read"), true) }),
+        json!({
+            "parameters": [path_param("name", "Systemd service or timer unit name", "string")],
+            "get": op_get("Dependencies and unit file state for a systemd unit", Some("services.read"), true)
+        }),
     );
     paths.insert(
         "/logs".into(),
-        json!({ "get": op("Cursor-paginated systemd journal query", Some("logs.read"), true) }),
+        json!({ "get": op_get("Cursor-paginated systemd journal query", Some("logs.read"), true) }),
     );
     paths.insert(
         "/network".into(),
-        json!({ "get": op("Network interfaces, routes, DNS, listeners, persistent backend, and pending rollback state", Some("network.read"), true) }),
+        json!({ "get": op_get("Network interfaces, routes, DNS, listeners, persistent backend, and pending rollback state", Some("network.read"), true) }),
     );
     paths.insert(
         "/network/profiles".into(),
-        json!({ "get": op("LinuxPilot-managed persistent network profile drop-ins and pending rollback state", Some("network.read"), true) }),
+        json!({ "get": op_get("LinuxPilot-managed persistent network profile drop-ins and pending rollback state", Some("network.read"), true) }),
     );
     paths.insert(
         "/network/profiles/preview".into(),
@@ -1008,31 +1035,31 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/firewall".into(),
-        json!({ "get": op("UFW firewall rules, defaults, and pending rollback state", Some("security.read"), true) }),
+        json!({ "get": op_get("UFW firewall rules, defaults, and pending rollback state", Some("security.read"), true) }),
     );
     paths.insert(
         "/storage".into(),
-        json!({ "get": op("Block devices, SMART health telemetry, fstab, mounts, swaps, and RAID status", Some("storage.read"), true) }),
+        json!({ "get": op_get("Block devices, SMART health telemetry, fstab, mounts, swaps, and RAID status", Some("storage.read"), true) }),
     );
     paths.insert(
         "/packages".into(),
-        json!({ "get": op("Installed dpkg package inventory", Some("packages.read"), true) }),
+        json!({ "get": op_get("Installed dpkg package inventory", Some("packages.read"), true) }),
     );
     paths.insert(
         "/packages/updates".into(),
-        json!({ "get": op("Simulated APT upgrades, security classification, and reboot state", Some("packages.read"), true) }),
+        json!({ "get": op_get("Simulated APT upgrades, security classification, and reboot state", Some("packages.read"), true) }),
     );
     paths.insert(
         "/packages/holds".into(),
-        json!({ "get": op("Held Debian packages reported by apt-mark showhold", Some("packages.read"), true) }),
+        json!({ "get": op_get("Held Debian packages reported by apt-mark showhold", Some("packages.read"), true) }),
     );
     paths.insert(
         "/packages/unattended-upgrades".into(),
-        json!({ "get": op("Automatic unattended-upgrades configuration and timer state", Some("packages.read"), true) }),
+        json!({ "get": op_get("Automatic unattended-upgrades configuration and timer state", Some("packages.read"), true) }),
     );
     paths.insert(
         "/packages/sources".into(),
-        json!({ "get": op("Configured APT repositories and source diagnostics", Some("packages.read"), true) }),
+        json!({ "get": op_get("Configured APT repositories and source diagnostics", Some("packages.read"), true) }),
     );
     paths.insert(
         "/packages/preview".into(),
@@ -1040,40 +1067,46 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/packages/{name}".into(),
-        json!({ "get": op("Detailed dpkg metadata for a package", Some("packages.read"), true) }),
+        json!({
+            "parameters": [path_param("name", "Debian package name", "string")],
+            "get": op_get("Detailed dpkg metadata for a package", Some("packages.read"), true)
+        }),
     );
     paths.insert(
         "/ssh".into(),
-        json!({ "get": op("Effective OpenSSH daemon configuration and managed drop-in overrides", Some("ssh.read"), true) }),
+        json!({ "get": op_get("Effective OpenSSH daemon configuration and managed drop-in overrides", Some("ssh.read"), true) }),
     );
     paths.insert(
         "/docker".into(),
-        json!({ "get": op("Helper-backed Docker engine inventory", Some("docker.read"), true) }),
+        json!({ "get": op_get("Helper-backed Docker engine inventory", Some("docker.read"), true) }),
     );
     paths.insert(
         "/docker/containers/{id}/logs".into(),
-        json!({ "get": op("Bounded container stdout/stderr logs", Some("docker.read"), true) }),
+        json!({
+            "parameters": [path_param("id", "Docker container ID or name", "string")],
+            "get": op_get("Bounded container stdout/stderr logs", Some("docker.read"), true)
+        }),
     );
     paths.insert(
         "/scheduler".into(),
-        json!({ "get": op("Systemd timers and LinuxPilot-managed scheduled jobs", Some("scheduler.read"), true) }),
+        json!({ "get": op_get("Systemd timers and LinuxPilot-managed scheduled jobs", Some("scheduler.read"), true) }),
     );
     paths.insert(
         "/terminal/status".into(),
-        json!({ "get": op("Browser PTY terminal policy status and helper availability", Some("system.read"), true) }),
+        json!({ "get": op_get("Browser PTY terminal policy status and helper availability", Some("system.read"), true) }),
     );
     paths.insert(
         "/security/overview".into(),
-        json!({ "get": op("Deterministic security findings and UID 0 inventory", Some("security.read"), true) }),
+        json!({ "get": op_get("Deterministic security findings and UID 0 inventory", Some("security.read"), true) }),
     );
     paths.insert(
         "/files".into(),
-        json!({ "get": op("List entries in managed, user home, or root filesystem scope", Some("files.read"), true) }),
+        json!({ "get": op_get("List entries in managed, user home, or root filesystem scope", Some("files.read"), true) }),
     );
     paths.insert(
         "/files/content".into(),
         json!({
-            "get": op("Read regular UTF-8 file contents and SHA-256 digest", Some("files.read"), true),
+            "get": op_get("Read regular UTF-8 file contents and SHA-256 digest", Some("files.read"), true),
             "put": op("Write regular UTF-8 file with optimistic SHA-256 check", Some("files.write"), true),
         }),
     );
@@ -1095,7 +1128,7 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/files/download".into(),
-        json!({ "get": op("Download a confined regular file", Some("files.read"), true) }),
+        json!({ "get": op_get("Download a confined regular file", Some("files.read"), true) }),
     );
     paths.insert(
         "/files/upload".into(),
@@ -1103,46 +1136,63 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/files/acl".into(),
-        json!({ "get": op("Inspect POSIX ACL entries on a managed file or directory", Some("files.read"), true) }),
+        json!({ "get": op_get("Inspect POSIX ACL entries on a managed file or directory", Some("files.read"), true) }),
     );
     paths.insert(
         "/files/revisions".into(),
-        json!({ "get": op("List confined managed-directory file revisions for a file or folder", Some("files.read"), true) }),
+        json!({ "get": op_get("List confined managed-directory file revisions for a file or folder", Some("files.read"), true) }),
     );
     paths.insert(
         "/files/revisions/{id}".into(),
-        json!({ "get": op("Inspect metadata and UTF-8 content for a stored file revision", Some("files.read"), true) }),
+        json!({
+            "parameters": [path_param("id", "Stored file revision identifier", "integer")],
+            "get": op_get("Inspect metadata and UTF-8 content for a stored file revision", Some("files.read"), true)
+        }),
     );
     paths.insert(
         "/files/revisions/{id}/restore".into(),
-        json!({ "post": op("Restore a stored file revision into the confined managed directory", Some("files.write"), true) }),
+        json!({
+            "parameters": [path_param("id", "Stored file revision identifier", "integer")],
+            "post": op("Restore a stored file revision into the confined managed directory", Some("files.write"), true)
+        }),
     );
     paths.insert(
         "/operations".into(),
         json!({ "post": op_body("Execute a typed privileged helper operation synchronously", None, "#/components/schemas/OperationRequest") }),
     );
-    paths.insert(
-        "/operations/async".into(),
-        json!({ "post": op_body("Enqueue a typed privileged helper operation into the background worker", None, "#/components/schemas/OperationRequest") }),
+    let mut async_op = op_body(
+        "Enqueue a typed privileged helper operation into the background worker",
+        None,
+        "#/components/schemas/OperationRequest",
     );
+    async_op.as_object_mut().unwrap().insert(
+        "responses".into(),
+        json!({
+            "202": { "description": "Accepted and queued" },
+            "401": { "$ref": "#/components/responses/Error" },
+            "403": { "$ref": "#/components/responses/Error" },
+            "429": { "$ref": "#/components/responses/Error" },
+        }),
+    );
+    paths.insert("/operations/async".into(), json!({ "post": async_op }));
     paths.insert(
         "/capabilities".into(),
-        json!({ "get": op("Session permissions and capability availability", None, true) }),
+        json!({ "get": op_get("Session permissions and capability availability", None, true) }),
     );
     paths.insert(
         "/openapi.json".into(),
-        json!({ "get": op("OpenAPI 3.1.0 specification for LinuxPilot API v1", Some("system.read"), true) }),
+        json!({ "get": op_get("OpenAPI 3.1.0 specification for LinuxPilot API v1", Some("system.read"), true) }),
     );
     paths.insert(
         "/settings".into(),
         json!({
-            "get": op("Effective monitoring preferences and server configuration", Some("system.read"), true),
+            "get": op_get("Effective monitoring preferences and server configuration", Some("system.read"), true),
             "put": op_body("Update monitoring sampling and retention preferences", Some("settings.manage"), "#/components/schemas/SettingsPreferences"),
         }),
     );
     paths.insert(
         "/settings/export".into(),
-        json!({ "get": op("Export sanitized configuration backup JSON bundle", Some("settings.manage"), true) }),
+        json!({ "get": op_get("Export sanitized configuration backup JSON bundle (requires settings.manage and audit.read)", Some("settings.manage, audit.read"), true) }),
     );
     paths.insert(
         "/settings/validate".into(),
@@ -1155,45 +1205,48 @@ pub fn document() -> Value {
     paths.insert(
         "/sessions".into(),
         json!({
-            "get": op("List active sessions for the signed-in Linux account", None, true),
+            "get": op_get("List active sessions for the signed-in Linux account", None, true),
             "delete": op("Revoke all active sessions and administrative tokens for the signed-in account", None, true),
         }),
     );
     paths.insert(
         "/audit".into(),
-        json!({ "get": op("Latest 200 hash-chained application audit log events", Some("audit.read"), true) }),
+        json!({ "get": op_get("Latest 200 hash-chained application audit log events", Some("audit.read"), true) }),
     );
     paths.insert(
         "/audit/verify".into(),
-        json!({ "get": op("Verify SHA-256 audit hash-chain integrity and external sink status", Some("audit.read"), true) }),
+        json!({ "get": op_get("Verify SHA-256 audit hash-chain integrity and external sink status", Some("audit.read"), true) }),
     );
     paths.insert(
         "/audit/export".into(),
-        json!({ "get": op("Download up to 10,000 chronological hash-chained audit events as JSON Lines", Some("audit.read"), true) }),
+        json!({ "get": op_get("Download up to 10,000 chronological hash-chained audit events as JSON Lines", Some("audit.read"), true) }),
     );
     paths.insert(
         "/jobs".into(),
-        json!({ "get": op("Latest 100 durable privileged operation jobs", Some("audit.read"), true) }),
+        json!({ "get": op_get("Latest 100 durable privileged operation jobs", Some("audit.read"), true) }),
     );
     paths.insert(
         "/jobs/{id}".into(),
-        json!({ "get": op("Detailed status and output for one operation job", None, true) }),
+        json!({
+            "parameters": [path_param("id", "Operation job UUID", "string")],
+            "get": op_get("Detailed status and output for one operation job", None, true)
+        }),
     );
     paths.insert(
         "/ws/metrics".into(),
-        json!({ "get": op("WebSocket stream of live Metrics snapshots", Some("system.read"), true) }),
+        json!({ "get": op_get("WebSocket stream of live Metrics snapshots", Some("system.read"), true) }),
     );
     paths.insert(
         "/ws/logs".into(),
-        json!({ "get": op("WebSocket stream of filtered journalctl entries", Some("logs.read"), true) }),
+        json!({ "get": op_get("WebSocket stream of filtered journalctl entries", Some("logs.read"), true) }),
     );
     paths.insert(
         "/ws/jobs".into(),
-        json!({ "get": op("WebSocket stream of live privileged operation job updates and package transaction output", None, true) }),
+        json!({ "get": op_get("WebSocket stream of live privileged operation job updates and package transaction output", None, true) }),
     );
     paths.insert(
         "/ws/terminal".into(),
-        json!({ "get": op("WebSocket bridge to a restricted non-root helper POSIX PTY session", Some("terminal.access"), true) }),
+        json!({ "get": op_get("WebSocket bridge to a helper POSIX PTY session", Some("terminal.access"), true) }),
     );
 
     json!({

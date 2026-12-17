@@ -286,17 +286,33 @@ async fn capture(program: &str, args: &[String], limit: Duration) -> anyhow::Res
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+        mut reader: R,
+        limit: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut buf_out = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            if buf_out.len() < limit {
+                let take = n.min(limit - buf_out.len());
+                buf_out.extend_from_slice(&chunk[..take]);
+            }
+        }
+        Ok(buf_out)
+    }
     let run = async {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let mut stdout = (&mut stdout).take(4 * 1024 * 1024);
-        let mut stderr = (&mut stderr).take(64 * 1024);
-        let (read_out, read_err) =
-            tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err),);
-        read_out?;
-        read_err?;
+        let (read_out, read_err) = tokio::join!(
+            read_bounded(stdout, 4 * 1024 * 1024),
+            read_bounded(stderr, 64 * 1024),
+        );
+        let out = read_out?;
+        let err = read_err?;
         let status = child.wait().await?;
         anyhow::Ok(Captured {
             success: status.success(),
@@ -497,7 +513,14 @@ fn strip_comment_prefix(line: &str) -> Option<&str> {
     Some(trimmed.trim_start_matches('#').trim_start())
 }
 
+const DISABLED_APT_MARKER: &str = "# linuxpilot-disabled: ";
+
 pub fn rewrite_apt_list(content: &str, enabled: bool) -> anyhow::Result<String> {
+    let has_marked = content.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix(DISABLED_APT_MARKER)
+            .is_some_and(|rest| is_apt_one_line_entry(rest.trim_start()))
+    });
     let mut out = Vec::new();
     let mut found = false;
     for line in content.lines() {
@@ -507,13 +530,24 @@ pub fn rewrite_apt_list(content: &str, enabled: bool) -> anyhow::Result<String> 
             if enabled {
                 out.push(line.to_string());
             } else {
-                out.push(format!("# {trimmed}"));
+                out.push(format!("{DISABLED_APT_MARKER}{trimmed}"));
+            }
+        } else if let Some(marked) = trimmed.strip_prefix(DISABLED_APT_MARKER)
+            && is_apt_one_line_entry(marked.trim_start())
+        {
+            found = true;
+            if enabled {
+                out.push(marked.trim_start().to_string());
+            } else {
+                out.push(line.to_string());
             }
         } else if let Some(uncommented) = strip_comment_prefix(line)
             && is_apt_one_line_entry(uncommented)
         {
             found = true;
-            if enabled {
+            // When enabling a file that wasn't disabled with LinuxPilot's marker,
+            // only uncomment `deb` entries (never intentionally commented `# deb-src`).
+            if enabled && !has_marked && uncommented.starts_with("deb ") {
                 out.push(uncommented.to_string());
             } else {
                 out.push(line.to_string());
@@ -1145,7 +1179,7 @@ linuxpilot-apt-fedcba9876543210.service loaded failed failed LinuxPilot package 
         let disabled = std::fs::read_to_string(&list_path).unwrap();
         assert!(disabled.contains("# You may comment out this entry"));
         assert!(disabled.contains(
-            "\n# deb [arch=amd64,arm64] https://downloads.cursor.com/aptrepo stable main\n"
+            "\n# linuxpilot-disabled: deb [arch=amd64,arm64] https://downloads.cursor.com/aptrepo stable main\n"
         ));
 
         set_apt_source_in_dir(tmp.path(), "cursor.list", true).unwrap();
@@ -1361,5 +1395,22 @@ linuxpilot-apt-fedcba9876543210.service loaded failed failed LinuxPilot package 
             assert!(stdout.contains("${distro_codename}-security"));
             assert!(!stdout.contains("${distro_codename}-updates"));
         }
+    }
+
+    #[test]
+    fn rewrite_apt_list_preserves_commented_deb_src_on_roundtrip() {
+        let initial = "\
+deb https://example.com/apt bookworm main
+# deb-src https://example.com/apt bookworm main
+";
+        let disabled = rewrite_apt_list(initial, false).unwrap();
+        assert!(
+            disabled.contains("# linuxpilot-disabled: deb https://example.com/apt bookworm main")
+        );
+        assert!(disabled.contains("# deb-src https://example.com/apt bookworm main"));
+        let reenabled = rewrite_apt_list(&disabled, true).unwrap();
+        assert!(reenabled.contains("deb https://example.com/apt bookworm main\n"));
+        assert!(reenabled.contains("# deb-src https://example.com/apt bookworm main\n"));
+        assert!(!reenabled.contains("\ndeb-src "));
     }
 }

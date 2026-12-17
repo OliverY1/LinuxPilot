@@ -249,9 +249,13 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                 <strong>Software updates</strong>
                 <span className="muted">
                   {updates.data
-                    ? updates.data.total === 0
-                      ? "All installed packages are up to date"
-                      : `${updates.data.total} upgradable (${updates.data.security_count} security)`
+                    ? updates.data.interrupted
+                      ? "Interrupted dpkg/APT state needs recovery"
+                      : updates.data.error
+                        ? updates.data.error
+                        : updates.data.total === 0
+                          ? "All installed packages are up to date"
+                          : `${updates.data.total} upgradable (${updates.data.security_count} security)`
                     : "Checking APT lists…"}
                 </span>
               </div>
@@ -260,16 +264,21 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                   <Badge
                     tone={
                       updates.data.security_count > 0 ||
-                      updates.data.interrupted
+                      updates.data.interrupted ||
+                      Boolean(updates.data.error)
                         ? "warn"
                         : updates.data.total === 0
                           ? "good"
                           : "neutral"
                     }
                   >
-                    {updates.data.total === 0
-                      ? "Up to date"
-                      : `${updates.data.total} pending`}
+                    {updates.data.interrupted
+                      ? "Interrupted"
+                      : updates.data.error
+                        ? "Unavailable"
+                        : updates.data.total === 0
+                          ? "Up to date"
+                          : `${updates.data.total} pending`}
                   </Badge>
                 )}
                 <Link className="inline-link" to="/packages">
@@ -285,9 +294,12 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                   {firewall.data
                     ? firewall.data.installed === false
                       ? "Not installed"
-                      : firewall.data.active
-                        ? `${firewall.data.rules?.length ?? 0} active rules · default ${firewall.data.defaults?.incoming ?? "deny"} in`
-                        : "Installed, currently inactive"
+                      : firewall.data.installed === null ||
+                          firewall.data.helper_available === false
+                        ? "Helper unavailable; status unknown"
+                        : firewall.data.active
+                          ? `${firewall.data.rules?.length ?? 0} active rules · default ${firewall.data.defaults?.incoming ?? "deny"} in`
+                          : "Installed, currently inactive"
                     : "Checking UFW…"}
                 </span>
               </div>
@@ -295,7 +307,9 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                 {firewall.data && (
                   <Badge
                     tone={
-                      firewall.data.installed === false
+                      firewall.data.installed === false ||
+                      firewall.data.installed === null ||
+                      firewall.data.helper_available === false
                         ? "neutral"
                         : firewall.data.active
                           ? "good"
@@ -304,9 +318,12 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                   >
                     {firewall.data.installed === false
                       ? "Not installed"
-                      : firewall.data.active
-                        ? "Active"
-                        : "Inactive"}
+                      : firewall.data.installed === null ||
+                          firewall.data.helper_available === false
+                        ? "Unavailable"
+                        : firewall.data.active
+                          ? "Active"
+                          : "Inactive"}
                   </Badge>
                 )}
                 <Link className="inline-link" to="/firewall">
@@ -324,7 +341,9 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                       ? "Not installed"
                       : ssh.data.effective
                         ? `Ports ${ssh.data.effective.ports.join(", ")} · root ${ssh.data.effective.permit_root_login}`
-                        : "Installed"
+                        : ssh.data.helper_available === false
+                          ? "Helper unavailable; service state unknown"
+                          : "Installed"
                     : "Checking OpenSSH…"}
                 </span>
               </div>
@@ -332,7 +351,7 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                 {ssh.data && (
                   <Badge
                     tone={
-                      !ssh.data.installed
+                      !ssh.data.installed || ssh.data.helper_available === false
                         ? "neutral"
                         : ssh.data.service_active || ssh.data.socket_activated
                           ? "good"
@@ -341,11 +360,13 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                   >
                     {!ssh.data.installed
                       ? "Not installed"
-                      : ssh.data.socket_activated && !ssh.data.service_active
-                        ? "Socket active"
-                        : ssh.data.service_active
-                          ? "Active"
-                          : "Inactive"}
+                      : ssh.data.helper_available === false
+                        ? "Unavailable"
+                        : ssh.data.socket_activated && !ssh.data.service_active
+                          ? "Socket active"
+                          : ssh.data.service_active
+                            ? "Active"
+                            : "Inactive"}
                   </Badge>
                 )}
                 <Link className="inline-link" to="/ssh">

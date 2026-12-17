@@ -37,12 +37,36 @@ pub struct FirewallRule {
     pub comment: Option<String>,
 }
 
+const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+
 async fn run_ufw(args: &[String]) -> anyhow::Result<String> {
+    // Run ufw via a transient systemd unit when systemd-run is available so
+    // linuxpilot-helper.service's RestrictAddressFamilies and
+    // ProtectKernelTunables do not block iptables-legacy sockets or sysctl.conf.
+    let mut cmd = if Path::new(SYSTEMD_RUN).is_file() && Path::new("/run/systemd/system").is_dir() {
+        let mut c = Command::new(SYSTEMD_RUN);
+        c.args([
+            "--wait",
+            "--pipe",
+            "--quiet",
+            "--collect",
+            "--property=StandardInput=null",
+            "--setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+            "--setenv=LC_ALL=C",
+            "--setenv=LANG=C",
+            "--",
+            UFW,
+        ])
+        .args(args);
+        c
+    } else {
+        let mut c = Command::new(UFW);
+        c.args(args);
+        c
+    };
     let output = tokio::time::timeout(
         Duration::from_secs(20),
-        Command::new(UFW)
-            .args(args)
-            .env_clear()
+        cmd.env_clear()
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
             .env("LC_ALL", "C")
             .env("LANG", "C")

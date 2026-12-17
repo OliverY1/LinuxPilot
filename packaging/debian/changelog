@@ -1,3 +1,23 @@
+linuxpilot (0.17.2) unstable; urgency=medium
+
+  * Fix multi-header X-Forwarded-For rate-limit bypass, IPv4-mapped IPv6
+    trusted_proxies matching, user lock session revocation, TOTP TOCTOU
+    races, admin_sessions leaks, WebSocket races and audit chain snapshot
+    consistency.
+  * Fix masked POSIX ACL parsing, journal cursor pagination past page 2,
+    APT install preview/deb822 continuations, systemd .timer unit queries,
+    OpenAPI 3.1.0 contract accuracy and mount/network profile validation.
+  * Launch interactive PTY shells and ufw via transient systemd-run units,
+    fix bidirectional PTY write deadlock and docker log pipe deadlocks,
+    switch systemd-networkd drop-ins to 00-linuxpilot-*, fix ifupdown and
+    NetworkManager rollback handling, serialize rollbacks with flock and
+    harden RootFs symlink/virtual-FS guards.
+  * Fix EditorDialog binary overwrite guard, unreachable Managed files
+    fallback, scope-tagged sidebar pins, Terminal reconnect race,
+    RollbackBanner timer leak, LogViewer filters and Overview status badges.
+
+ -- Oliver Youness <OliverY1@users.noreply.github.com>  Thu, 17 Dec 2026 20:07:00 +0100
+
 linuxpilot (0.17.1) unstable; urgency=medium
 
   * Store compact metrics history snapshots capped at 2,000 rows with

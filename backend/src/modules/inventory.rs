@@ -12,8 +12,20 @@ pub async fn command(path: &str, args: &[&str]) -> ApiResult<String> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     let _slot = tokio::time::timeout(std::time::Duration::from_secs(2), SLOTS.acquire())
         .await
-        .map_err(|_| ApiError::unsupported("OS query capacity is busy; try again"))?
-        .map_err(|_| ApiError::unsupported("OS query capacity unavailable"))?;
+        .map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "OS query capacity is busy; try again".into(),
+            )
+        })?
+        .map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "OS query capacity unavailable".into(),
+            )
+        })?;
     if !std::path::Path::new(path).is_file() {
         return Err(ApiError::unsupported(format!(
             "Required OS tool {path} is not installed"
@@ -37,7 +49,13 @@ pub async fn command(path: &str, args: &[&str]) -> ApiResult<String> {
         if !status.success() {return Err(ApiError::unsupported("OS tool could not complete the query. It may require an installed service or additional read permissions."));}
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }).await;
-    result.unwrap_or_else(|_| Err(ApiError::unsupported("OS query timed out")))
+    result.unwrap_or_else(|_| {
+        Err(ApiError(
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "timeout",
+            "OS query timed out".into(),
+        ))
+    })
 }
 pub async fn users() -> ApiResult<Value> {
     let data = tokio::fs::read_to_string("/etc/passwd").await?;
@@ -314,7 +332,8 @@ pub fn parse_apt_sim_updates(data: &str) -> Vec<Value> {
             let mut parts = rest.splitn(2, ' ');
             let name = parts.next()?.trim();
             let tail = parts.next().unwrap_or("");
-            let current = tail
+            let before_paren = tail.split('(').next().unwrap_or("");
+            let current = before_paren
                 .split('[')
                 .nth(1)
                 .and_then(|s| s.split(']').next())
@@ -382,7 +401,21 @@ pub async fn package_detail(name: &str) -> ApiResult<Value> {
     if !valid_package_name(name) {
         return Err(ApiError::bad("Invalid Debian package name"));
     }
-    let data = command("/usr/bin/dpkg-query", &["-s", "--", name]).await?;
+    let data = command("/usr/bin/dpkg-query", &["-s", "--", name])
+        .await
+        .map_err(|e| {
+            if e.0 == axum::http::StatusCode::NOT_IMPLEMENTED
+                && Path::new("/usr/bin/dpkg-query").is_file()
+            {
+                ApiError(
+                    axum::http::StatusCode::NOT_FOUND,
+                    "not_found",
+                    format!("Package '{name}' is not installed"),
+                )
+            } else {
+                e
+            }
+        })?;
     Ok(parse_dpkg_status(&data))
 }
 pub fn parse_apt_sim_removals(data: &str) -> Vec<Value> {
@@ -394,7 +427,8 @@ pub fn parse_apt_sim_removals(data: &str) -> Vec<Value> {
             let mut parts = rest.splitn(2, ' ');
             let name = parts.next()?.trim();
             let tail = parts.next().unwrap_or("");
-            let current = tail
+            let before_paren = tail.split('(').next().unwrap_or("");
+            let current = before_paren
                 .split('[')
                 .nth(1)
                 .and_then(|s| s.split(']').next())
@@ -443,7 +477,17 @@ pub async fn package_preview(action: &str, packages: &[String]) -> ApiResult<Val
         }
     }
     let refs: Vec<_> = args.iter().map(String::as_str).collect();
-    let data = command("/usr/bin/apt-get", &refs).await?;
+    let data = command("/usr/bin/apt-get", &refs).await.map_err(|e| {
+        if e.0 == axum::http::StatusCode::NOT_IMPLEMENTED
+            && Path::new("/usr/bin/apt-get").is_file()
+        {
+            ApiError::bad(
+                "APT could not simulate this package action; verify the package names and APT cache",
+            )
+        } else {
+            e
+        }
+    })?;
     let install_or_upgrade = parse_apt_sim_updates(&data);
     let remove = parse_apt_sim_removals(&data);
     let protected: Vec<_> = remove
@@ -617,11 +661,12 @@ fn parse_apt_deb822_file(file: &str, path: &Path, content: &str, protected: bool
     let mut in_pgp = false;
     for line in content.lines() {
         let t = line.trim();
-        if t.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----") {
+        let is_comment = t.starts_with('#');
+        if !is_comment && t.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----") {
             in_pgp = true;
             inline_key = true;
         }
-        if t.contains("-----END PGP PUBLIC KEY BLOCK-----") {
+        if !is_comment && t.contains("-----END PGP PUBLIC KEY BLOCK-----") {
             in_pgp = false;
         }
         if t.is_empty() && !in_pgp {
@@ -641,15 +686,41 @@ fn parse_apt_deb822_file(file: &str, path: &Path, content: &str, protected: bool
     for stanza in stanzas {
         let mut has_uris = false;
         let mut stanza_enabled = true;
+        let mut current_field: Option<String> = None;
+        let mut stanza_in_pgp = false;
         for line in stanza {
-            if line.starts_with([' ', '\t', '#']) {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
                 continue;
             }
-            let Some((raw_k, raw_v)) = line.split_once(':') else {
+            if trimmed.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----") {
+                stanza_in_pgp = true;
                 continue;
+            }
+            if trimmed.contains("-----END PGP PUBLIC KEY BLOCK-----") {
+                stanza_in_pgp = false;
+                continue;
+            }
+            if stanza_in_pgp {
+                continue;
+            }
+            let (k, v) = if line.starts_with([' ', '\t']) {
+                let Some(ref field) = current_field else {
+                    continue;
+                };
+                if trimmed == "." {
+                    continue;
+                }
+                (field.clone(), trimmed)
+            } else {
+                let Some((raw_k, raw_v)) = line.split_once(':') else {
+                    current_field = None;
+                    continue;
+                };
+                let key = raw_k.trim().to_ascii_lowercase();
+                current_field = Some(key.clone());
+                (key, raw_v.trim())
             };
-            let k = raw_k.trim().to_ascii_lowercase();
-            let v = raw_v.trim();
             match k.as_str() {
                 "enabled" => {
                     stanza_enabled = !matches!(
@@ -1296,9 +1367,9 @@ pub fn validate_log_filters(
     cursor: Option<&str>,
 ) -> ApiResult<()> {
     if let Some(u) = unit
-        && !linuxpilot_shared::valid_service(u)
+        && !linuxpilot_shared::valid_unit(u)
     {
-        return Err(ApiError::bad("Invalid service name"));
+        return Err(ApiError::bad("Invalid systemd unit name"));
     }
     if priority.is_some_and(|p| p > 7) {
         return Err(ApiError::bad("Priority must be 0–7"));
@@ -1367,7 +1438,7 @@ pub async fn logs(
         "json".into(),
         "--reverse".into(),
         "-n".into(),
-        "201".into(),
+        if cursor.is_some() { "202" } else { "201" }.into(),
     ];
     if let Some(c) = cursor {
         args.extend(["--cursor".into(), c.into()]);
@@ -1688,5 +1759,47 @@ Unattended-Upgrade::Allowed-Origins {
         assert_eq!(all["config"]["auto_reboot"], false);
         assert_eq!(all["config"]["auto_reboot_time"], Value::Null);
         assert_eq!(all["config"]["autoclean_interval_days"], 14);
+    }
+
+    #[test]
+    fn apt_sim_new_install_leaves_current_empty_and_deb822_handles_continuations() {
+        let sim = "Inst curl (8.5.0-2 Ubuntu:24.04/noble-updates [amd64])\nInst bash [5.2-1] (5.2-2 Ubuntu:24.04/noble-security [amd64])\n";
+        let parsed = parse_apt_sim_updates(sim);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["name"], "curl");
+        assert_eq!(parsed[0]["current"], "");
+        assert_eq!(parsed[0]["candidate"], "8.5.0-2");
+        assert_eq!(parsed[1]["current"], "5.2-1");
+        assert_eq!(parsed[1]["security"], true);
+
+        let folded = "\
+# -----BEGIN PGP PUBLIC KEY BLOCK-----
+Types: deb
+URIs:
+ https://deb.debian.org/debian
+ https://security.debian.org/debian-security
+Suites:
+ bookworm
+ bookworm-updates
+Components:
+ main
+ contrib
+Signed-By:
+ /usr/share/keyrings/debian-archive-keyring.gpg
+";
+        let src = parse_apt_deb822_file(
+            "debian.sources",
+            Path::new("/etc/apt/sources.list.d/debian.sources"),
+            folded,
+            false,
+        )
+        .expect("folded deb822 stanza should parse");
+        assert_eq!(src["uris"].as_array().unwrap().len(), 2);
+        assert_eq!(src["suites"].as_array().unwrap().len(), 2);
+        assert_eq!(src["components"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            src["signed_by"],
+            "/usr/share/keyrings/debian-archive-keyring.gpg"
+        );
     }
 }

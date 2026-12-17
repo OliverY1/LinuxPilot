@@ -209,7 +209,7 @@ export function Docker() {
                   render: (r) => r.ports || "—",
                 },
                 {
-                  key: "ops",
+                  key: "actions",
                   label: "Actions",
                   render: (r) => {
                     const st = r.state.toLowerCase();

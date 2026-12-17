@@ -335,7 +335,6 @@ pub async fn audit_with_sink(
     .await?;
     let id = result.last_insert_rowid();
     tx.commit().await?;
-    drop(_guard);
 
     let event = AuditEvent {
         id,
@@ -350,6 +349,7 @@ pub async fn audit_with_sink(
     if let Some(s) = sink {
         s.emit(&event);
     }
+    drop(_guard);
     Ok(event)
 }
 
@@ -396,16 +396,18 @@ pub async fn prune_audit(pool: &SqlitePool, cutoff: i64) -> Result<usize, sqlx::
 /// Walk the entire retained audit table in insertion order (`id ASC`), verifying
 /// every chained row's `prev_hash` link and recomputed SHA-256 `entry_hash`.
 pub async fn verify_audit_chain(pool: &SqlitePool) -> Result<AuditVerification, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let pruned_anchor: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key=?")
             .bind(PRUNED_ANCHOR_KEY)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
     let rows = sqlx::query(
         "SELECT id,timestamp,actor,action,target,outcome,prev_hash,entry_hash FROM audit ORDER BY id ASC",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let total_entries = rows.len();
     let mut chained_entries = 0usize;

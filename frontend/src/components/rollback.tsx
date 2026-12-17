@@ -24,20 +24,24 @@ export function RollbackBanner({
     const update = () =>
       Math.max(0, pending.deadline - Math.floor(Date.now() / 1000));
     setRemaining(update());
+    let settleTimer: number | undefined;
     const timer = window.setInterval(() => {
       const next = update();
       setRemaining(next);
       if (next === 0) {
         window.clearInterval(timer);
         // Give systemd a moment to run the rollback worker, then refresh state.
-        window.setTimeout(() => {
+        settleTimer = window.setTimeout(() => {
           onSettled(
             "Confirmation window expired. Refreshing server configuration.",
           );
         }, 1500);
       }
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+    };
   }, [pending.id, pending.deadline, onSettled]);
 
   async function act(kind: "confirm" | "revert") {

@@ -1,5 +1,5 @@
 /* eslint-disable */
-// AUTO-GENERATED from docs/openapi.json (LinuxPilot API 0.17.1).
+// AUTO-GENERATED from docs/openapi.json (LinuxPilot API 0.17.2).
 // Do not edit by hand; run `python3 scripts/generate-contracts.py`.
 
 export interface HealthzResponse {
@@ -118,9 +118,9 @@ export type FirewallChange =
   | { action: "set_logging"; level: FirewallLogging }
   | {
       action: "add_rule";
-      comment?: string;
+      comment?: string | null;
       direction: FirewallDirection;
-      from?: string;
+      from?: string | null;
       port: string;
       protocol: FirewallProtocol;
       rule_action: FirewallRuleAction;
@@ -197,16 +197,16 @@ export type NetworkChange =
   | {
       action: "add_route";
       destination: string;
-      gateway?: string;
+      gateway?: string | null;
       interface: string;
-      metric?: number;
+      metric?: number | null;
     }
   | {
       action: "delete_route";
       destination: string;
-      gateway?: string;
+      gateway?: string | null;
       interface: string;
-      metric?: number;
+      metric?: number | null;
     };
 export type DockerAction =
   "start" | "stop" | "restart" | "pause" | "unpause" | "remove";
@@ -258,13 +258,17 @@ export type Operation =
   | { operation: "create_user"; username: string }
   | { locked: boolean; operation: "lock_user"; username: string }
   | {
-      comment?: string;
+      comment?: string | null;
       operation: "modify_user";
-      shell?: string;
+      shell?: string | null;
       username: string;
     }
-  | { expire_date?: string; operation: "set_user_expiry"; username: string }
-  | { operation: "delete_user"; remove_home: boolean; username: string }
+  | {
+      expire_date?: string | null;
+      operation: "set_user_expiry";
+      username: string;
+    }
+  | { operation: "delete_user"; remove_home?: boolean; username: string }
   | { operation: "set_password"; password: string; username: string }
   | { operation: "list_ssh_keys"; username: string }
   | { operation: "add_ssh_key"; public_key: string; username: string }
@@ -297,9 +301,9 @@ export type Operation =
     }
   | {
       action: PackageAction;
-      allow_removals: string[];
+      allow_removals?: string[];
       operation: "packages";
-      packages: string[];
+      packages?: string[];
     }
   | { hold: boolean; operation: "set_package_hold"; package: string }
   | {
@@ -308,18 +312,26 @@ export type Operation =
     }
   | { enabled: boolean; file: string; operation: "set_apt_source" }
   | { action: StorageMountAction; operation: "storage_mount"; target: string }
-  | { change: FirewallChange; operation: "firewall"; rollback_seconds?: number }
+  | {
+      change: FirewallChange;
+      operation: "firewall";
+      rollback_seconds?: number | null;
+    }
   | {
       operation: "ssh_config";
-      rollback_seconds?: number;
+      rollback_seconds?: number | null;
       settings: SshConfigUpdate;
     }
-  | { change: NetworkChange; operation: "network"; rollback_seconds?: number }
+  | {
+      change: NetworkChange;
+      operation: "network";
+      rollback_seconds?: number | null;
+    }
   | {
       delete?: boolean;
       operation: "network_profile";
       profile: NetworkProfileSpec;
-      rollback_seconds?: number;
+      rollback_seconds?: number | null;
     }
   | { domain: RollbackDomain; id: string; operation: "confirm_rollback" }
   | { domain: RollbackDomain; id: string; operation: "revert_rollback" }

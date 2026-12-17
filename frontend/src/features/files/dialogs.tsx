@@ -63,12 +63,14 @@ export function EditorDialog({
     [original, setOriginal] = useState(""),
     [sha256, setSha256] = useState<string | undefined>(),
     [loading, setLoading] = useState(false),
+    [loadFailed, setLoadFailed] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [conflict, setConflict] = useState(false),
     [cursor, setCursor] = useState({ line: 1, column: 1 });
   const area = useRef<HTMLTextAreaElement>(null);
   const dirty = content !== original;
+  const editable = canWrite && (!loadFailed || Boolean(target?.isNew));
 
   // Each load gets a number; only the newest may update the editor, so a slow
   // response for a file opened earlier cannot replace the current one.
@@ -77,6 +79,7 @@ export function EditorDialog({
     async (path: string) => {
       const seq = ++loadSeq.current;
       setLoading(true);
+      setLoadFailed(false);
       setError("");
       setConflict(false);
       try {
@@ -87,8 +90,12 @@ export function EditorDialog({
         setContent(data.content);
         setOriginal(data.content);
         setSha256(data.sha256);
+        setLoadFailed(false);
       } catch (e) {
-        if (seq === loadSeq.current) setError((e as Error).message);
+        if (seq === loadSeq.current) {
+          setLoadFailed(true);
+          setError((e as Error).message);
+        }
       } finally {
         if (seq === loadSeq.current) setLoading(false);
       }
@@ -96,13 +103,14 @@ export function EditorDialog({
     [scope],
   );
   useEffect(() => {
+    loadSeq.current += 1;
     if (!target) return;
     setContent("");
     setOriginal("");
     setSha256(undefined);
+    setLoadFailed(false);
     setCursor({ line: 1, column: 1 });
     if (target.isNew) {
-      loadSeq.current++;
       setLoading(false);
       setError("");
       setConflict(false);
@@ -111,7 +119,8 @@ export function EditorDialog({
 
   async function save(e?: FormEvent) {
     e?.preventDefault();
-    if (!target || !canWrite || busy) return;
+    if (!target || !editable || busy || loading) return;
+    if (!target.isNew && !sha256) return;
     setBusy(true);
     setError("");
     setConflict(false);
@@ -207,8 +216,9 @@ export function EditorDialog({
               aria-label="Contents"
               spellCheck={false}
               value={content}
-              readOnly={!canWrite}
+              readOnly={!editable}
               onChange={(e) => {
+                if (!editable) return;
                 setContent(e.target.value);
                 trackCursor();
               }}
@@ -216,7 +226,7 @@ export function EditorDialog({
               onClick={trackCursor}
               onKeyDown={(e) => {
                 // Tab indents instead of leaving the editor; Escape still closes.
-                if (e.key !== "Tab" || !canWrite || e.shiftKey) return;
+                if (e.key !== "Tab" || !editable || e.shiftKey) return;
                 e.preventDefault();
                 const el = e.currentTarget;
                 const { selectionStart: start, selectionEnd: end } = el;
@@ -254,7 +264,15 @@ export function EditorDialog({
                 Download
               </Button>
               {canWrite && (
-                <Button disabled={busy || loading || (!dirty && !target.isNew)}>
+                <Button
+                  disabled={
+                    busy ||
+                    loading ||
+                    !editable ||
+                    (!target.isNew && !sha256) ||
+                    (!dirty && !target.isNew)
+                  }
+                >
                   <Save size={16} />
                   {busy ? "Saving…" : "Save"}
                 </Button>
@@ -782,7 +800,8 @@ export function ModeDialog({
     }
   }, [target, scope]);
   const octal = mode.toString(8).padStart(4, "0");
-  const applyRecursive = scope === "managed" && recursive;
+  const applyRecursive =
+    scope === "managed" && Boolean(target?.isDirectory) && recursive;
   return (
     <Modal
       open={target !== null}
@@ -822,7 +841,7 @@ export function ModeDialog({
             <code>{octal}</code>
             <code>{symbolic(octal)}</code>
           </p>
-          {scope === "managed" && (
+          {scope === "managed" && Boolean(target.isDirectory) && (
             <label className="checkbox">
               <input
                 type="checkbox"
@@ -889,7 +908,8 @@ export function OwnerDialog({
     setGid(target.gid);
     setRecursive(scope === "managed" && Boolean(target.isDirectory));
   }, [target, scope]);
-  const applyRecursive = scope === "managed" && recursive;
+  const applyRecursive =
+    scope === "managed" && Boolean(target?.isDirectory) && recursive;
   return (
     <Modal
       open={target !== null}
@@ -947,7 +967,7 @@ export function OwnerDialog({
               onChange={(e) => setGid(Number(e.target.value))}
             />
           </label>
-          {scope === "managed" && (
+          {scope === "managed" && Boolean(target.isDirectory) && (
             <label className="checkbox">
               <input
                 type="checkbox"
@@ -990,13 +1010,14 @@ export function AclDialog({
     retry: false,
   });
   useEffect(() => {
-    if (q.data) setEntries(q.data.entries);
-  }, [q.data]);
+    if (path && q.data) setEntries(q.data.entries);
+  }, [path, q.data]);
   useEffect(() => {
     setSubjectName("");
     setRecursive(scope === "managed" && Boolean(isDirectory));
   }, [path, isDirectory, scope]);
-  const applyRecursive = scope === "managed" && recursive;
+  const applyRecursive =
+    scope === "managed" && Boolean(isDirectory) && recursive;
   return (
     <Modal
       open={path !== null}
@@ -1139,7 +1160,7 @@ export function AclDialog({
                 onClick={() => {
                   const clean = subjectName.trim();
                   if (
-                    !clean ||
+                    !/^[a-z][a-z0-9_-]{0,31}$/.test(clean) ||
                     entries.some(
                       (x) =>
                         x.subject_type === subjectType && x.subject === clean,
@@ -1162,7 +1183,7 @@ export function AclDialog({
                 Add entry
               </Button>
             </div>
-            {scope === "managed" && (
+            {scope === "managed" && Boolean(isDirectory) && (
               <label className="checkbox">
                 <input
                   type="checkbox"

@@ -69,8 +69,15 @@ pub async fn call(s: &AppState, request: HelperRequest) -> ApiResult<HelperRespo
         let mut socket = tokio::net::UnixStream::connect(&s.config.helper_socket)
             .await
             .map_err(|_| unavailable())?;
+        let helper_closed = || {
+            ApiError(
+                StatusCode::BAD_GATEWAY,
+                "helper_closed",
+                "The helper closed the connection without answering; see its journal".into(),
+            )
+        };
         // Never send passwords or tokens to a socket that an unprivileged process owns.
-        if socket.peer_cred()?.uid() != 0 {
+        if socket.peer_cred().map_err(|_| helper_closed())?.uid() != 0 {
             return Err(ApiError::forbidden());
         }
         let mut data =
@@ -78,18 +85,15 @@ pub async fn call(s: &AppState, request: HelperRequest) -> ApiResult<HelperRespo
         data.push(b'\n');
         let written = socket.write_all(&data).await;
         linuxpilot_shared::secret::zeroize_bytes(&mut data);
-        written?;
+        written.map_err(|_| helper_closed())?;
         let mut line = String::new();
         BufReader::new(socket)
             .take(8 * 1024 * 1024)
             .read_line(&mut line)
-            .await?;
+            .await
+            .map_err(|_| helper_closed())?;
         if line.is_empty() {
-            return Err(ApiError(
-                StatusCode::BAD_GATEWAY,
-                "helper_closed",
-                "The helper closed the connection without answering; see its journal".into(),
-            ));
+            return Err(helper_closed());
         }
         let response: HelperResponse = serde_json::from_str(&line).map_err(|_| {
             ApiError(

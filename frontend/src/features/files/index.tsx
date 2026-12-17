@@ -45,7 +45,7 @@ import {
   X,
 } from "lucide-react";
 import type { FileEntry, FileList, FileScope } from "../../types/api";
-import { api, mutate } from "../../services/api";
+import { ApiError, api, mutate } from "../../services/api";
 import { useAllowed, useSession } from "../../app/context";
 import { useActions } from "../../components/dialog";
 import { Button } from "../../components/ui/button";
@@ -632,11 +632,16 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
     if (clipboard && canWrite)
       void transfer(clipboard.paths, target, clipboard.mode);
   }
-  function togglePin(path: string) {
+  function isPinned(path: string, targetScope: FileScope = scope) {
+    return prefs.pins.some((p) => p.scope === targetScope && p.path === path);
+  }
+  function togglePin(path: string, targetScope: FileScope = scope) {
     setPrefs({
-      pins: prefs.pins.includes(path)
-        ? prefs.pins.filter((p) => p !== path)
-        : [...prefs.pins, path],
+      pins: isPinned(path, targetScope)
+        ? prefs.pins.filter(
+            (p) => !(p.scope === targetScope && p.path === path),
+          )
+        : [...prefs.pins, { scope: targetScope, path }],
     });
   }
   async function copyPath(path: string) {
@@ -921,9 +926,7 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
     if (folder) {
       const path = join(dir, folder.name);
       items.push({
-        label: prefs.pins.includes(path)
-          ? "Unpin from sidebar"
-          : "Pin to sidebar",
+        label: isPinned(path) ? "Unpin from sidebar" : "Pin to sidebar",
         icon: <Pin size={15} />,
         onSelect: () => togglePin(path),
       });
@@ -1036,9 +1039,7 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
     );
     if (dir !== ROOT)
       items.push({
-        label: prefs.pins.includes(dir)
-          ? "Unpin this folder"
-          : "Pin this folder",
+        label: isPinned(dir) ? "Unpin this folder" : "Pin this folder",
         icon: <Pin size={15} />,
         onSelect: () => togglePin(dir),
       });
@@ -1053,7 +1054,14 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
 
   /* ---------- Rendering ---------- */
 
-  if (q.error && dir === ROOT) return <Failure error={q.error} />;
+  if (
+    q.error &&
+    dir === ROOT &&
+    (scope === "managed" ||
+      (q.error instanceof ApiError && q.error.status === 403))
+  ) {
+    return <Failure error={q.error} retry={() => void q.refetch()} />;
+  }
 
   const listbox: ListboxProps = {
     ref: listRef,
@@ -1412,29 +1420,37 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
             <HardDrive size={15} />
             <span>Managed files</span>
           </button>
-          {prefs.pins.length > 0 && <h3>Pinned</h3>}
-          {prefs.pins.map((pin) => (
-            <div key={pin} className="fm-pin">
-              <button
-                type="button"
-                title={`/${pin}`}
-                aria-current={dir === pin ? "location" : undefined}
-                onClick={() => navigate(pin)}
-                {...folderDrop(pin)}
-              >
-                <Pin size={15} />
-                <span>{basename(pin)}</span>
-              </button>
-              <button
-                type="button"
-                className="fm-unpin"
-                aria-label={`Unpin ${basename(pin)}`}
-                onClick={() => togglePin(pin)}
-              >
-                <PinOff size={13} />
-              </button>
-            </div>
-          ))}
+          {prefs.pins.filter((p) =>
+            isRoot ? p.scope !== "home" : p.scope !== "root",
+          ).length > 0 && <h3>Pinned</h3>}
+          {prefs.pins
+            .filter((p) => (isRoot ? p.scope !== "home" : p.scope !== "root"))
+            .map((pin) => (
+              <div key={`${pin.scope}:${pin.path}`} className="fm-pin">
+                <button
+                  type="button"
+                  title={`${pin.scope}: /${pin.path}`}
+                  aria-current={
+                    scope === pin.scope && dir === pin.path
+                      ? "location"
+                      : undefined
+                  }
+                  onClick={() => switchScope(pin.scope, pin.path)}
+                  {...(scope === pin.scope ? folderDrop(pin.path) : {})}
+                >
+                  <Pin size={15} />
+                  <span>{basename(pin.path)}</span>
+                </button>
+                <button
+                  type="button"
+                  className="fm-unpin"
+                  aria-label={`Unpin ${basename(pin.path)}`}
+                  onClick={() => togglePin(pin.path, pin.scope)}
+                >
+                  <PinOff size={13} />
+                </button>
+              </div>
+            ))}
           {clipboard && (
             <div className="fm-clipboard" role="status">
               <strong>{clipboard.mode === "cut" ? "Cut" : "Copied"}</strong>

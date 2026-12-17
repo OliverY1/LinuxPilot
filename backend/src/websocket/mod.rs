@@ -49,7 +49,7 @@ pub async fn metrics(
                 Ok(m)=>if let Ok(text)=serde_json::to_string(&m)&& tokio::time::timeout(std::time::Duration::from_secs(5),socket.send(Message::Text(text.into()))).await.map_or(true,|r|r.is_err()){break;},
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>continue,Err(_)=>break,
             },
-            incoming=socket.recv()=>{match incoming {Some(Ok(Message::Ping(data)))=>{let _=socket.send(Message::Pong(data)).await;},Some(Ok(Message::Pong(_)))=>{},_=>break}}
+            incoming=socket.recv()=>{match incoming {Some(Ok(Message::Ping(data)))=>{if tokio::time::timeout(std::time::Duration::from_secs(5),socket.send(Message::Pong(data))).await.map_or(true,|r|r.is_err()){break;}},Some(Ok(Message::Pong(_)))=>{},_=>break}}
         }}
     }))
 }
@@ -157,7 +157,15 @@ pub async fn logs(
                     },
                     incoming = socket.recv() => match incoming {
                         Some(Ok(Message::Ping(data))) => {
-                            let _ = socket.send(Message::Pong(data)).await;
+                            if tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                socket.send(Message::Pong(data)),
+                            )
+                            .await
+                            .map_or(true, |r| r.is_err())
+                            {
+                                break;
+                            }
                         }
                         Some(Ok(Message::Pong(_))) => {}
                         _ => break,
@@ -179,6 +187,9 @@ pub async fn jobs(
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     check_origin(&s, &headers)?;
+    // Subscribe BEFORE loading initial snapshot(s) from SQLite so transitions
+    // published concurrently are never lost between the DB read and upgrade.
+    let mut rx = s.jobs_tx.subscribe();
     let filter_job_id = match q.job_id {
         Some(ref id) => {
             if id.is_empty()
@@ -220,7 +231,6 @@ pub async fn jobs(
     } else {
         Vec::new()
     };
-    let mut rx = s.jobs_tx.subscribe();
     Ok(ws
         .max_message_size(4096)
         .max_frame_size(4096)
@@ -282,7 +292,15 @@ pub async fn jobs(
                     },
                     incoming = socket.recv() => match incoming {
                         Some(Ok(Message::Ping(data))) => {
-                            let _ = socket.send(Message::Pong(data)).await;
+                            if tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                socket.send(Message::Pong(data)),
+                            )
+                            .await
+                            .map_or(true, |r| r.is_err())
+                            {
+                                break;
+                            }
                         }
                         Some(Ok(Message::Pong(_))) => {}
                         _ => break,
@@ -346,7 +364,7 @@ pub async fn terminal(
             };
             payload.push(b'\n');
             let wrote = write_half.write_all(&payload).await;
-            payload.fill(0);
+            linuxpilot_shared::secret::zeroize_bytes(&mut payload);
             if wrote.is_err() {
                 let _ = socket.send(Message::Close(None)).await;
                 return;
@@ -444,12 +462,26 @@ pub async fn terminal(
                             }
                             let mut bytes = clean.as_bytes().to_vec();
                             bytes.push(b'\n');
-                            if write_half.write_all(&bytes).await.is_err() {
+                            if tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                write_half.write_all(&bytes),
+                            )
+                            .await
+                            .map_or(true, |r| r.is_err())
+                            {
                                 break;
                             }
                         }
                         Some(Ok(Message::Ping(data))) => {
-                            let _ = socket.send(Message::Pong(data)).await;
+                            if tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                socket.send(Message::Pong(data)),
+                            )
+                            .await
+                            .map_or(true, |r| r.is_err())
+                            {
+                                break;
+                            }
                         }
                         Some(Ok(Message::Pong(_))) => {}
                         _ => break,

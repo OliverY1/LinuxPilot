@@ -157,10 +157,9 @@ pub fn forget_admin(s: &AppState, session_hash: &str) -> Option<String> {
         .remove(session_hash)
         .map(|a| a.token.clone())
 }
-/// Remove all sessions, in-memory admin tokens, and TOTP enrollment/recovery
-/// records for a deleted Linux account so a future account with the same name
-/// never inherits stale sessions or 2FA secrets.
-pub async fn purge_deleted_user(s: &AppState, username: &str) {
+/// Revoke every web session and helper administrative token for `username`
+/// (used when locking or deleting a Linux account).
+pub async fn revoke_user_sessions(s: &AppState, username: &str) {
     let hashes: Vec<String> =
         sqlx::query_scalar("SELECT token_hash FROM sessions WHERE username=?")
             .bind(username)
@@ -176,6 +175,12 @@ pub async fn purge_deleted_user(s: &AppState, username: &str) {
         .bind(username)
         .execute(&s.db)
         .await;
+}
+/// Remove all sessions, in-memory admin tokens, and TOTP enrollment/recovery
+/// records for a deleted Linux account so a future account with the same name
+/// never inherits stale sessions or 2FA secrets.
+pub async fn purge_deleted_user(s: &AppState, username: &str) {
+    revoke_user_sessions(s, username).await;
     let _ = sqlx::query("DELETE FROM user_totp WHERE username=?")
         .bind(username)
         .execute(&s.db)
@@ -210,26 +215,36 @@ async fn live_admin_token(s: &AppState, session_hash: &str) -> Option<String> {
     .await
     {
         Ok(_) => {
-            if let Some(admin) = s.admin_sessions.lock_unpoisoned().get_mut(session_hash) {
+            let mut sessions = s.admin_sessions.lock_unpoisoned();
+            if let Some(admin) = sessions.get_mut(session_hash)
+                && bool::from(admin.token.as_bytes().ct_eq(token.as_bytes()))
+            {
                 admin.validated = Instant::now();
+                Some(token)
+            } else {
+                None
             }
-            Some(token)
         }
         Err(_) => {
-            forget_admin(s, session_hash);
+            let mut sessions = s.admin_sessions.lock_unpoisoned();
+            let same = sessions
+                .get(session_hash)
+                .is_some_and(|a| bool::from(a.token.as_bytes().ct_eq(token.as_bytes())));
+            if same {
+                sessions.remove(session_hash);
+            }
             None
         }
     }
 }
 pub async fn from_headers(s: &AppState, headers: &HeaderMap) -> ApiResult<Auth> {
     let token = headers
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|c| {
-            c.split(';')
-                .map(str::trim)
-                .find_map(|c| c.strip_prefix("linuxpilot_session="))
-        })
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|c| c.split(';'))
+        .map(str::trim)
+        .find_map(|c| c.strip_prefix("linuxpilot_session="))
         .ok_or_else(ApiError::unauthenticated)?;
     if token.len() != 64 {
         return Err(ApiError::unauthenticated());
@@ -640,16 +655,22 @@ pub async fn totp_setup(
     }
     let secret = totp::generate_secret();
     let uri = totp::otpauth_uri(&auth.username, &secret);
-    sqlx::query(
+    let res = sqlx::query(
         "INSERT INTO user_totp(username, secret_b32, enabled, created_at, verified_at, last_used_step)
          VALUES(?,?,0,?,NULL,NULL)
-         ON CONFLICT(username) DO UPDATE SET secret_b32=excluded.secret_b32, enabled=0, created_at=excluded.created_at, verified_at=NULL, last_used_step=NULL",
+         ON CONFLICT(username) DO UPDATE SET secret_b32=excluded.secret_b32, enabled=0, created_at=excluded.created_at, verified_at=NULL, last_used_step=NULL
+         WHERE user_totp.enabled = 0",
     )
     .bind(&auth.username)
     .bind(&secret)
     .bind(now())
     .execute(&s.db)
     .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::bad(
+            "Two-factor authentication is already enabled for this account",
+        ));
+    }
     Ok(Json(json!({
         "secret": secret,
         "otpauth_uri": uri,
@@ -678,12 +699,20 @@ pub async fn totp_confirm(
         ));
     };
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("UPDATE user_totp SET enabled=1, verified_at=?, last_used_step=? WHERE username=?")
-        .bind(ts)
-        .bind(step)
-        .bind(&auth.username)
-        .execute(&mut *tx)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE user_totp SET enabled=1, verified_at=?, last_used_step=? WHERE username=? AND enabled=0 AND secret_b32=?",
+    )
+    .bind(ts)
+    .bind(step)
+    .bind(&auth.username)
+    .bind(&secret_b32)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(ApiError::bad(
+            "Two-factor setup state changed; restart setup or refresh status",
+        ));
+    }
     let recovery_codes = replace_recovery_codes(&mut tx, &auth.username).await?;
     tx.commit().await?;
     s.audit(Some(&auth.username), "auth.2fa.enable", "", "success")

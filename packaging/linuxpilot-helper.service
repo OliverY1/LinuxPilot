@@ -14,7 +14,6 @@ UMask=0077
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
-PrivateTmp=true
 ProtectHome=false
 ProtectKernelTunables=true
 ProtectKernelModules=true

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { Download, Search } from "lucide-react";
 import { api } from "../services/api";
+import { useAllowed } from "../app/context";
 import type { JsonValue, LogEntry, Logs, Service } from "../types/api";
 import {
   DataTable,
@@ -17,7 +18,9 @@ function display(v: JsonValue | undefined) {
 }
 export function LogViewer() {
   const [searchParams] = useSearchParams();
-  const [unit, setUnit] = useState(() => searchParams.get("unit") ?? ""),
+  const canReadLogs = useAllowed("logs.read");
+  const paramUnit = searchParams.get("unit") ?? "";
+  const [unit, setUnit] = useState(paramUnit),
     [priority, setPriority] = useState(""),
     [since, setSince] = useState(""),
     [boot, setBoot] = useState(false),
@@ -30,6 +33,10 @@ export function LogViewer() {
     [hasMore, setHasMore] = useState(false),
     [loadingMore, setLoadingMore] = useState(false),
     [moreError, setMoreError] = useState("");
+  const filterEpoch = useRef(0);
+  useEffect(() => {
+    setUnit(paramUnit);
+  }, [paramUnit]);
   const params = new URLSearchParams();
   if (unit) params.set("unit", unit);
   if (priority) params.set("priority", priority);
@@ -38,7 +45,7 @@ export function LogViewer() {
   const q = useQuery({
     queryKey: ["logs", unit, priority, since, boot],
     queryFn: () => api<Logs>(`/logs?${params}`),
-    refetchInterval: follow && !wsLive ? 5000 : false,
+    refetchInterval: canReadLogs && follow && !wsLive ? 5000 : false,
     retry: false,
   });
   useEffect(() => {
@@ -49,6 +56,7 @@ export function LogViewer() {
     setHasMore(!!q.data?.has_more);
   }, [q.data]);
   useEffect(() => {
+    filterEpoch.current += 1;
     setOlderEntries([]);
     setLiveEntries([]);
     setNextCursor(null);
@@ -56,7 +64,7 @@ export function LogViewer() {
     setMoreError("");
   }, [unit, priority, since, boot]);
   useEffect(() => {
-    if (!follow) {
+    if (!follow || !canReadLogs) {
       setWsLive(false);
       return;
     }
@@ -103,20 +111,27 @@ export function LogViewer() {
       socket?.close();
       setWsLive(false);
     };
-  }, [follow, unit, priority, boot]);
+  }, [follow, canReadLogs, unit, priority, boot]);
   const services = useQuery({
     queryKey: ["services"],
     queryFn: () => api<Service[]>("/services"),
     retry: false,
   });
+  const unitOptions =
+    services.data?.filter(
+      (v) => v.name.endsWith(".service") || v.name.endsWith(".timer"),
+    ) ?? [];
+  const hasCurrentUnit = !unit || unitOptions.some((v) => v.name === unit);
   async function loadOlder() {
-    if (!nextCursor || loadingMore) return;
+    if (!nextCursor || loadingMore || !canReadLogs) return;
+    const epoch = filterEpoch.current;
     setLoadingMore(true);
     setMoreError("");
     try {
       const pageParams = new URLSearchParams(params);
       pageParams.set("cursor", nextCursor);
       const page = await api<Logs>(`/logs?${pageParams}`);
+      if (filterEpoch.current !== epoch) return;
       setOlderEntries((prev) => {
         const seen = new Set(prev.map((e) => e.cursor).filter(Boolean));
         const extra = page.entries.filter(
@@ -127,9 +142,9 @@ export function LogViewer() {
       setNextCursor(page.next_cursor ?? null);
       setHasMore(!!page.has_more);
     } catch (e) {
-      setMoreError((e as Error).message);
+      if (filterEpoch.current === epoch) setMoreError((e as Error).message);
     } finally {
-      setLoadingMore(false);
+      if (filterEpoch.current === epoch) setLoadingMore(false);
     }
   }
   const combined = (() => {
@@ -165,14 +180,15 @@ export function LogViewer() {
     <>
       <div className="panel log-filters">
         <label>
-          Service
+          Unit
           <select value={unit} onChange={(e) => setUnit(e.target.value)}>
-            <option value="">All visible services</option>
-            {services.data
-              ?.filter((v) => v.name.endsWith(".service"))
-              .map((v) => (
-                <option key={v.name}>{v.name}</option>
-              ))}
+            <option value="">All visible units</option>
+            {!hasCurrentUnit && <option value={unit}>{unit}</option>}
+            {unitOptions.map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.name}
+              </option>
+            ))}
           </select>
         </label>
         <label>
@@ -206,7 +222,8 @@ export function LogViewer() {
         <label className="checkbox">
           <input
             type="checkbox"
-            checked={follow}
+            checked={follow && canReadLogs}
+            disabled={!canReadLogs}
             onChange={(e) => setFollow(e.target.checked)}
           />
           {follow && wsLive ? "Live stream (WebSocket)" : "Live stream"}

@@ -557,8 +557,14 @@ async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
                 break;
             }
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
-                stream
+                match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "failed accepting helper socket connection");
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        continue;
+                    }
+                }
             }
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {

@@ -16,7 +16,10 @@ use linuxpilot_shared::{
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -129,8 +132,11 @@ pub fn write_atomic(path: &Path, content: &str, mode: u32) -> anyhow::Result<()>
         .open(&tmp)?;
     if let Err(err) = (|| -> anyhow::Result<()> {
         file.write_all(content.as_bytes())?;
+        if unsafe { libc::geteuid() } == 0 && unsafe { libc::fchown(file.as_raw_fd(), 0, 0) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     })() {
@@ -236,8 +242,27 @@ async fn run_systemctl(args: &[&str]) {
     .await;
 }
 
+struct DomainLock(#[allow(dead_code)] std::fs::File);
+
+fn acquire_domain_lock(dir: &Path, domain: RollbackDomain) -> anyhow::Result<DomainLock> {
+    ensure_dir(dir)?;
+    let lock_path = dir.join(format!("{}.lock", domain.as_str()));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(&lock_path)?;
+    // SAFETY: `file` holds an open valid file descriptor owned by `DomainLock`.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(DomainLock(file))
+}
+
 pub async fn cancel_timer(domain: RollbackDomain) {
-    run_systemctl(&["stop", domain.timer_unit()]).await;
+    run_systemctl(&["stop", domain.timer_unit(), domain.service_unit()]).await;
     run_systemctl(&["reset-failed", domain.timer_unit(), domain.service_unit()]).await;
 }
 
@@ -308,6 +333,9 @@ pub async fn arm(
 pub async fn confirm(domain: RollbackDomain, id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(valid_rollback_id(id), "Invalid rollback identifier");
     let dir = Path::new(ROLLBACK_DIR);
+    let _lock =
+        tokio::task::spawn_blocking(move || acquire_domain_lock(Path::new(ROLLBACK_DIR), domain))
+            .await??;
     let snap = load_snapshot(dir, domain)?
         .ok_or_else(|| anyhow::anyhow!("No pending {} rollback to confirm", domain.as_str()))?;
     anyhow::ensure!(
@@ -315,6 +343,7 @@ pub async fn confirm(domain: RollbackDomain, id: &str) -> anyhow::Result<()> {
         "Pending rollback identifier does not match"
     );
     remove_snapshot(dir, domain)?;
+    drop(_lock);
     cancel_timer(domain).await;
     Ok(())
 }
@@ -323,6 +352,9 @@ pub async fn confirm(domain: RollbackDomain, id: &str) -> anyhow::Result<()> {
 pub async fn revert(domain: RollbackDomain, id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(valid_rollback_id(id), "Invalid rollback identifier");
     let dir = Path::new(ROLLBACK_DIR);
+    let _lock =
+        tokio::task::spawn_blocking(move || acquire_domain_lock(Path::new(ROLLBACK_DIR), domain))
+            .await??;
     let snap = load_snapshot(dir, domain)?
         .ok_or_else(|| anyhow::anyhow!("No pending {} rollback to revert", domain.as_str()))?;
     anyhow::ensure!(
@@ -402,6 +434,9 @@ async fn run_worker(args: &[String]) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Unknown rollback domain"))?;
     anyhow::ensure!(valid_rollback_id(id), "Invalid rollback id");
     let dir = Path::new(ROLLBACK_DIR);
+    let _lock =
+        tokio::task::spawn_blocking(move || acquire_domain_lock(Path::new(ROLLBACK_DIR), domain))
+            .await??;
     let Some(snap) = load_snapshot(dir, domain)? else {
         // Already confirmed or reverted before the timer fired.
         return Ok(());
@@ -567,7 +602,7 @@ mod tests {
             payload: RollbackPayload::NetworkProfile {
                 backend: PersistentNetworkBackend::SystemdNetworkd,
                 interface: "ens3".into(),
-                path: "/etc/systemd/network/99-linuxpilot-ens3.network".into(),
+                path: "/etc/systemd/network/00-linuxpilot-ens3.network".into(),
                 previous_content: None,
                 mode: 0o644,
             },

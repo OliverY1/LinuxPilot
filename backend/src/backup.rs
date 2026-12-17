@@ -419,10 +419,12 @@ pub async fn restore_backup(
         let _lock = DataDirLock::try_acquire(&config.data_dir)?;
 
         // Revoke every restored session before putting the database into service.
+        // Use DELETE journal mode offline so all changes commit directly into the
+        // single database file with no residual -wal/-shm sidecars.
         let rw_opts = SqliteConnectOptions::new()
             .filename(&staged_db)
             .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal)
+            .journal_mode(SqliteJournalMode::Delete)
             .busy_timeout(std::time::Duration::from_secs(5));
         let rw_pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -432,14 +434,11 @@ pub async fn restore_backup(
             .execute(&rw_pool)
             .await?
             .rows_affected();
-        // Verify schema has expected tables and flush WAL cleanly into the single DB file.
+        // Verify schema has expected tables before putting the restored DB into service.
         let _: i64 = sqlx::query("SELECT COUNT(*) FROM audit")
             .fetch_one(&rw_pool)
             .await?
             .get(0);
-        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&rw_pool)
-            .await;
         rw_pool.close().await;
 
         let _ = std::fs::remove_file(format!("{}-wal", staged_db.display()));

@@ -136,7 +136,10 @@ export function Terminal() {
         : null;
     resizeObserver?.observe(hostRef.current);
 
+    let disposed = false;
+
     ws.onmessage = (event) => {
+      if (disposed || wsRef.current !== ws) return;
       try {
         const frame = JSON.parse(String(event.data)) as {
           type?: string;
@@ -176,19 +179,25 @@ export function Terminal() {
     };
 
     ws.onerror = () => {
+      if (disposed || wsRef.current !== ws) return;
       setConn("error");
       setMessage("Terminal connection interrupted.");
     };
 
     ws.onclose = () => {
+      if (disposed || wsRef.current !== ws) return;
       setConn((prev) => (prev === "error" ? prev : "closed"));
     };
 
     return () => {
+      disposed = true;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       resizeObserver?.disconnect();
       dataSub.dispose();
       if (ws.readyState < WebSocket.CLOSING) ws.close();
-      wsRef.current = null;
+      if (wsRef.current === ws) wsRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;

@@ -208,12 +208,22 @@ export function Firewall() {
     <>
       <div className="section-toolbar">
         <div className="row-actions">
-          <Badge tone={status.active ? "good" : "neutral"}>
+          <Badge
+            tone={
+              status.installed &&
+              status.helper_available !== false &&
+              status.active
+                ? "good"
+                : "neutral"
+            }
+          >
             {status.installed === false
               ? "Not installed"
-              : status.active
-                ? "Active"
-                : "Inactive"}
+              : status.installed === null || status.helper_available === false
+                ? "Status unavailable"
+                : status.active
+                  ? "Active"
+                  : "Inactive"}
           </Badge>
           {status.installed && (
             <span className="muted">
@@ -534,7 +544,7 @@ export function Firewall() {
                 ...(canManage && status.management
                   ? [
                       {
-                        key: "ops",
+                        key: "actions",
                         label: "Manage",
                         render: (r: FirewallRule) => (
                           <Button

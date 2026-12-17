@@ -50,7 +50,10 @@ async fn run_cmd(path: &str, args: &[&str]) -> anyhow::Result<(bool, String, Str
 }
 
 fn quote_systemd_arg(arg: &str) -> String {
-    let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = arg
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "$$");
     format!("\"{escaped}\"")
 }
 
@@ -58,9 +61,11 @@ fn quote_systemd_arg(arg: &str) -> String {
 pub fn parse_exec_start(raw: &str) -> Option<(String, Vec<String>)> {
     let mut tokens = Vec::new();
     let mut current = String::new();
+    let mut saw_token = false;
     let mut in_quotes = false;
     let mut escaped = false;
-    for ch in raw.trim().chars() {
+    let mut chars = raw.trim().chars().peekable();
+    while let Some(ch) = chars.next() {
         if escaped {
             current.push(ch);
             escaped = false;
@@ -72,17 +77,26 @@ pub fn parse_exec_start(raw: &str) -> Option<(String, Vec<String>)> {
         }
         if ch == '"' {
             in_quotes = !in_quotes;
+            saw_token = true;
+            continue;
+        }
+        if ch == '$' && chars.peek() == Some(&'$') {
+            chars.next();
+            current.push('$');
+            saw_token = true;
             continue;
         }
         if ch.is_whitespace() && !in_quotes {
-            if !current.is_empty() {
+            if saw_token {
                 tokens.push(std::mem::take(&mut current));
+                saw_token = false;
             }
             continue;
         }
         current.push(ch);
+        saw_token = true;
     }
-    if !current.is_empty() {
+    if saw_token {
         tokens.push(current);
     }
     let mut iter = tokens.into_iter();
@@ -564,5 +578,30 @@ UnitFileState=enabled
         assert_eq!(timers[1]["managed"], false);
         assert_eq!(timers[1]["persistent"], true);
         assert_eq!(timers[1]["schedule"], "*-*-* 06,18:00:00");
+    }
+
+    #[test]
+    fn exec_start_escapes_dollar_and_preserves_empty_arguments() {
+        let spec = ScheduledJobSpec {
+            name: "test-esc".into(),
+            description: "Escaping test".into(),
+            command: "/usr/bin/printf".into(),
+            args: vec!["$HOME".into(), "".into(), "a \"quoted\" $1".into()],
+            user: "alice".into(),
+            working_dir: None,
+            on_calendar: "daily".into(),
+            persistent: false,
+            enabled: true,
+        };
+        let (service, _timer) = render_units(&spec);
+        let exec_line = service
+            .lines()
+            .find_map(|l| l.strip_prefix("ExecStart="))
+            .expect("ExecStart line");
+        assert!(exec_line.contains("$$HOME"));
+        assert!(exec_line.contains("\"\""));
+        let (cmd, args) = parse_exec_start(exec_line).expect("parse ExecStart");
+        assert_eq!(cmd, "/usr/bin/printf");
+        assert_eq!(args, spec.args);
     }
 }

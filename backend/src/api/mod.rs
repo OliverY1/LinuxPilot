@@ -280,9 +280,14 @@ fn offline_network_profiles() -> Value {
     if let Some(dir_path) = managed_dir
         && let Ok(entries) = std::fs::read_dir(dir_path)
     {
+        let expected_prefix = if backend == PersistentNetworkBackend::SystemdNetworkd {
+            "00-linuxpilot-"
+        } else {
+            "99-linuxpilot-"
+        };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(rest) = name.strip_prefix("99-linuxpilot-") else {
+            let Some(rest) = name.strip_prefix(expected_prefix) else {
                 continue;
             };
             let iface = match backend {
@@ -735,11 +740,20 @@ pub async fn run_job_worker(s: AppState, mut rx: tokio::sync::mpsc::Receiver<Que
             Operation::DeleteUser { username, .. } => Some(username.clone()),
             _ => None,
         };
+        let locked_user = match &job.operation {
+            Operation::LockUser {
+                username,
+                locked: true,
+            } => Some(username.clone()),
+            _ => None,
+        };
         let result = run_privileged(&s, &job.session_hash, job.token, job.operation).await;
-        if result.is_ok()
-            && let Some(ref user) = deleted_user
-        {
-            auth::purge_deleted_user(&s, user).await;
+        if result.is_ok() {
+            if let Some(ref user) = deleted_user {
+                auth::purge_deleted_user(&s, user).await;
+            } else if let Some(ref user) = locked_user {
+                auth::revoke_user_sessions(&s, user).await;
+            }
         }
         if let Some(transaction) = result.as_ref().ok().and_then(transactions::started) {
             let _ = s
@@ -798,79 +812,100 @@ pub async fn operate(
     if !body.confirmed {
         return Err(ApiError::bad("Explicit confirmation is required"));
     }
-    // Serialize mutations, and audit intent before crossing the privilege boundary.
-    let _lock = s.privileged_lock.lock().await;
+    // Audit intent before inserting the job row and crossing the privilege boundary.
     let target = body.operation.target();
     let permission = body.operation.permission();
     let kind = body.operation.kind();
     let job_id = uuid::Uuid::new_v4().to_string();
     let started = now();
-    sqlx::query(
-        "INSERT INTO operation_jobs(id,actor,permission,operation,target,status,created_at) VALUES(?,?,?,?,?,?,?)",
-    )
-    .bind(&job_id)
-    .bind(&a.username)
-    .bind(permission)
-    .bind(kind)
-    .bind(&target)
-    .bind("running")
-    .bind(started)
-    .execute(&s.db)
-    .await?;
-    s.publish_job(&job_id).await;
-    s.audit(Some(&a.username), permission, &target, "requested")
-        .await?;
-    let deleted_user = match &body.operation {
-        Operation::DeleteUser { username, .. } => Some(username.clone()),
-        _ => None,
-    };
-    let result = run_privileged(&s, &a.session_hash, token, body.operation).await;
-    if result.is_ok()
-        && let Some(ref user) = deleted_user
-    {
-        auth::purge_deleted_user(&s, user).await;
-    }
-    if let Some(transaction) = result.as_ref().ok().and_then(transactions::started) {
-        s.audit(Some(&a.username), permission, &target, "started")
+    let s_bg = s.clone();
+    let actor = a.username.clone();
+    let session_hash = a.session_hash.clone();
+    let operation = body.operation;
+    // Execute inside a spawned task so a client disconnect cannot cancel
+    // post-execution bookkeeping (job finalization, audit, transaction tracking,
+    // or session/user cleanup) after the helper has already mutated the host.
+    tokio::spawn(async move {
+        let _lock = s_bg.privileged_lock.lock().await;
+        s_bg.audit(Some(&actor), permission, &target, "requested")
             .await?;
-        transactions::track(
-            &s,
-            transactions::Tracked {
-                job_id: job_id.clone(),
-                transaction,
-                actor: a.username.clone(),
-                permission: permission.into(),
-                target,
+        sqlx::query(
+            "INSERT INTO operation_jobs(id,actor,permission,operation,target,status,created_at) VALUES(?,?,?,?,?,?,?)",
+        )
+        .bind(&job_id)
+        .bind(&actor)
+        .bind(permission)
+        .bind(kind)
+        .bind(&target)
+        .bind("running")
+        .bind(started)
+        .execute(&s_bg.db)
+        .await?;
+        s_bg.publish_job(&job_id).await;
+        let deleted_user = match &operation {
+            Operation::DeleteUser { username, .. } => Some(username.clone()),
+            _ => None,
+        };
+        let locked_user = match &operation {
+            Operation::LockUser {
+                username,
+                locked: true,
+            } => Some(username.clone()),
+            _ => None,
+        };
+        let result = run_privileged(&s_bg, &session_hash, token, operation).await;
+        if result.is_ok() {
+            if let Some(ref user) = deleted_user {
+                auth::purge_deleted_user(&s_bg, user).await;
+            } else if let Some(ref user) = locked_user {
+                auth::revoke_user_sessions(&s_bg, user).await;
+            }
+        }
+        if let Some(transaction) = result.as_ref().ok().and_then(transactions::started) {
+            if let Err(err) = s_bg.audit(Some(&actor), permission, &target, "started").await {
+                tracing::warn!(error = %err, job_id = %job_id, "failed to audit started transaction");
+            }
+            transactions::track(
+                &s_bg,
+                transactions::Tracked {
+                    job_id: job_id.clone(),
+                    transaction,
+                    actor,
+                    permission: permission.into(),
+                    target,
+                },
+            )
+            .await;
+            return Ok(Json(json!({"job_id":job_id,"result":result?})));
+        }
+        let (status, code, msg) = match &result {
+            Ok(r) => ("succeeded", r.code.as_str(), r.message.as_str()),
+            Err(e) => ("failed", e.1, e.2.as_str()),
+        };
+        sqlx::query("UPDATE operation_jobs SET status=?,code=?,message=?,finished_at=? WHERE id=?")
+            .bind(status)
+            .bind(code)
+            .bind(msg)
+            .bind(now())
+            .bind(&job_id)
+            .execute(&s_bg.db)
+            .await?;
+        s_bg.audit(
+            Some(&actor),
+            permission,
+            &target,
+            if result.is_ok() {
+                "success"
+            } else {
+                "denied_or_failed"
             },
         )
-        .await;
-        return Ok(Json(json!({"job_id":job_id,"result":result?})));
-    }
-    let (status, code, msg) = match &result {
-        Ok(r) => ("succeeded", r.code.as_str(), r.message.as_str()),
-        Err(e) => ("failed", e.1, e.2.as_str()),
-    };
-    sqlx::query("UPDATE operation_jobs SET status=?,code=?,message=?,finished_at=? WHERE id=?")
-        .bind(status)
-        .bind(code)
-        .bind(msg)
-        .bind(now())
-        .bind(&job_id)
-        .execute(&s.db)
         .await?;
-    s.audit(
-        Some(&a.username),
-        permission,
-        &target,
-        if result.is_ok() {
-            "success"
-        } else {
-            "denied_or_failed"
-        },
-    )
-    .await?;
-    s.publish_job(&job_id).await;
-    Ok(Json(json!({"job_id":job_id,"result":result?})))
+        s_bg.publish_job(&job_id).await;
+        Ok(Json(json!({"job_id":job_id,"result":result?})))
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Operation task failed".into()))?
 }
 pub async fn operate_async(
     State(s): State<AppState>,
@@ -887,6 +922,8 @@ pub async fn operate_async(
     let permission = body.operation.permission();
     let kind = body.operation.kind();
     let job_id = uuid::Uuid::new_v4().to_string();
+    s.audit(Some(&a.username), permission, &target, "requested")
+        .await?;
     sqlx::query(
         "INSERT INTO operation_jobs(id,actor,permission,operation,target,status,created_at) VALUES(?,?,?,?,?,?,?)",
     )
@@ -900,8 +937,6 @@ pub async fn operate_async(
     .execute(&s.db)
     .await?;
     s.publish_job(&job_id).await;
-    s.audit(Some(&a.username), permission, &target, "requested")
-        .await?;
     if s.job_tx
         .try_send(QueuedJob {
             job_id: job_id.clone(),
@@ -947,6 +982,11 @@ pub async fn healthz() -> Json<Value> {
 }
 pub async fn settings(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> {
     a.require("system.read")?;
+    let audit_sink = if a.permissions.iter().any(|p| p == "audit.read") {
+        s.audit_sink.status()
+    } else {
+        Value::Null
+    };
     Ok(Json(json!({
         "sample_seconds": s.sample_seconds.load(Ordering::Relaxed),
         "retention_days": s.retention_days.load(Ordering::Relaxed),
@@ -957,7 +997,7 @@ pub async fn settings(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Valu
         "secure_cookies": s.config.secure_cookies,
         "trusted_proxies": s.config.trusted_proxies,
         "log_format": s.config.log_format.as_str(),
-        "audit_sink": s.audit_sink.status(),
+        "audit_sink": audit_sink,
     })))
 }
 #[derive(Deserialize)]

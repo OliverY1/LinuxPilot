@@ -310,7 +310,7 @@ export function Scheduler() {
             render: (r) => r.last_run ?? "—",
           },
           {
-            key: "ops",
+            key: "actions",
             label: "Actions",
             render: (r) => (
               <div className="row-actions">

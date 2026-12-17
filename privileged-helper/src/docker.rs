@@ -265,23 +265,47 @@ pub async fn container_logs(container: &str, tail: u16) -> anyhow::Result<Value>
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    async fn read_tail_to_eof<R: tokio::io::AsyncRead + Unpin>(
+        mut reader: R,
+        limit: usize,
+    ) -> std::io::Result<(Vec<u8>, bool)> {
+        let mut ring = std::collections::VecDeque::new();
+        let mut truncated = false;
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = reader.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            if n >= limit {
+                ring.clear();
+                ring.extend(&chunk[n - limit..n]);
+                truncated = true;
+            } else {
+                let overflow = ring.len().saturating_add(n).saturating_sub(limit);
+                if overflow > 0 {
+                    ring.drain(..overflow);
+                    truncated = true;
+                }
+                ring.extend(&chunk[..n]);
+            }
+        }
+        Ok((ring.into_iter().collect(), truncated))
+    }
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let (out_bytes, err_bytes, status) = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut out_buf = Vec::new();
-        let mut err_buf = Vec::new();
-        let mut out_reader = stdout.take((MAX_LOG_BYTES + 1) as u64);
-        let mut err_reader = stderr.take((MAX_LOG_BYTES + 1) as u64);
-        let (o, e) = tokio::join!(
-            out_reader.read_to_end(&mut out_buf),
-            err_reader.read_to_end(&mut err_buf)
-        );
-        o?;
-        e?;
-        let st = child.wait().await?;
-        Ok::<_, anyhow::Error>((out_buf, err_buf, st))
-    })
-    .await??;
+    let ((out_bytes, out_trunc), (err_bytes, err_trunc), status) =
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (o, e) = tokio::join!(
+                read_tail_to_eof(stdout, MAX_LOG_BYTES),
+                read_tail_to_eof(stderr, MAX_LOG_BYTES)
+            );
+            let out = o?;
+            let err = e?;
+            let st = child.wait().await?;
+            Ok::<_, anyhow::Error>((out, err, st))
+        })
+        .await??;
     if !status.success() {
         let detail = String::from_utf8_lossy(&err_bytes);
         anyhow::bail!("Could not read container logs: {}", detail.trim());
@@ -293,7 +317,7 @@ pub async fn container_logs(container: &str, tail: u16) -> anyhow::Result<Value>
         }
         combined.push_str(&String::from_utf8_lossy(&err_bytes));
     }
-    let truncated = combined.len() > MAX_LOG_BYTES;
+    let truncated = out_trunc || err_trunc || combined.len() > MAX_LOG_BYTES;
     let output = crate::packages::tail(&combined, MAX_LOG_BYTES).to_string();
     Ok(json!({
         "container": container,

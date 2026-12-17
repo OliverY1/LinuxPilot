@@ -6,13 +6,18 @@ import type { Sort } from "./model";
 
 export type ViewMode = "columns" | "icons" | "list";
 
+export interface PinnedFolder {
+  scope: FileScope;
+  path: string;
+}
+
 export interface Preferences {
   view: ViewMode;
   showHidden: boolean;
   showPreview: boolean;
   sort: Sort;
-  /** Folders pinned to the sidebar, relative to the file root. */
-  pins: string[];
+  /** Folders pinned to the sidebar, tagged with their scope. */
+  pins: PinnedFolder[];
 }
 const KEY = "linuxpilot-file-manager";
 const DEFAULTS: Preferences = {
@@ -22,17 +27,42 @@ const DEFAULTS: Preferences = {
   sort: { key: "name", descending: false },
   pins: [],
 };
+function isScope(v: unknown): v is FileScope {
+  return v === "home" || v === "managed" || v === "root";
+}
 function load(): Preferences {
   try {
     const saved = JSON.parse(
       localStorage.getItem(KEY) ?? "{}",
-    ) as Partial<Preferences>;
+    ) as Partial<Preferences> & { pins?: unknown[] };
+    const pins: PinnedFolder[] = Array.isArray(saved.pins)
+      ? saved.pins
+          .flatMap((entry): PinnedFolder[] => {
+            if (typeof entry === "string" && entry) {
+              return [{ scope: "managed", path: entry }];
+            }
+            if (
+              entry &&
+              typeof entry === "object" &&
+              isScope((entry as PinnedFolder).scope) &&
+              typeof (entry as PinnedFolder).path === "string" &&
+              (entry as PinnedFolder).path
+            ) {
+              return [
+                {
+                  scope: (entry as PinnedFolder).scope,
+                  path: (entry as PinnedFolder).path,
+                },
+              ];
+            }
+            return [];
+          })
+          .slice(0, 50)
+      : [];
     return {
       ...DEFAULTS,
       ...saved,
-      pins: Array.isArray(saved.pins)
-        ? saved.pins.filter((p) => typeof p === "string").slice(0, 50)
-        : [],
+      pins,
     };
   } catch {
     return DEFAULTS;

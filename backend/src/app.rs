@@ -270,11 +270,16 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
-        let xff = req
+        let xff_parts: Option<Vec<&str>> = req
             .headers()
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok());
-        let ip = s.config.resolve_client_ip(peer_ip, xff);
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|v| v.to_str().ok())
+            .collect();
+        let xff_joined = xff_parts
+            .filter(|parts| !parts.is_empty())
+            .map(|parts| parts.join(", "));
+        let ip = s.config.resolve_client_ip(peer_ip, xff_joined.as_deref());
         let login = path == "/api/v1/auth/login";
         // All endpoints taking a Linux password share the strict brute-force budget.
         let password_attempt = login

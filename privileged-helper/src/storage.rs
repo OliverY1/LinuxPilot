@@ -272,6 +272,25 @@ pub fn physical_disk_paths(lsblk: &Value) -> Vec<String> {
     out
 }
 
+async fn read_bounded_and_drain<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if out.len() < limit {
+            let take = n.min(limit - out.len());
+            out.extend_from_slice(&buf[..take]);
+        }
+    }
+    Ok(out)
+}
+
 async fn run_direct(
     program: &str,
     args: &[&str],
@@ -291,16 +310,12 @@ async fn run_direct(
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
     let res = tokio::time::timeout(timeout, async {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut out_r = out.take(MAX_OUTPUT as u64);
-        let mut err_r = err.take(64 * 1024);
         let (r1, r2) = tokio::join!(
-            out_r.read_to_end(&mut stdout),
-            err_r.read_to_end(&mut stderr)
+            read_bounded_and_drain(out, MAX_OUTPUT),
+            read_bounded_and_drain(err, 64 * 1024),
         );
-        r1?;
-        r2?;
+        let stdout = r1?;
+        let stderr = r2?;
         let status = child.wait().await?;
         let code = status.code().unwrap_or(-1);
         let combined = if stdout.is_empty() { stderr } else { stdout };
@@ -314,6 +329,7 @@ async fn run_transient(
     program: &str,
     args: &[&str],
     timeout: Duration,
+    private_network: bool,
 ) -> anyhow::Result<(i32, String)> {
     if !Path::new(SYSTEMD_RUN).is_file() {
         return run_direct(program, args, timeout).await;
@@ -323,13 +339,15 @@ async fn run_transient(
         "--pipe",
         "--quiet",
         "--collect",
-        "--property=PrivateNetwork=yes",
         "--setenv=LC_ALL=C",
         "--setenv=LANG=C",
         "--setenv=PATH=/usr/sbin:/usr/bin:/sbin:/bin",
-        "--",
-        program,
     ];
+    if private_network {
+        full.push("--property=PrivateNetwork=yes");
+    }
+    full.push("--");
+    full.push(program);
     full.extend_from_slice(args);
     run_direct(SYSTEMD_RUN, &full, timeout).await
 }
@@ -376,6 +394,7 @@ pub async fn status(policy: &Policy) -> anyhow::Result<Value> {
                 SMARTCTL,
                 &["-H", "-A", "-i", "-j", "--", &dev],
                 Duration::from_secs(8),
+                true,
             )
             .await
                 && let Some(entry) = parse_smartctl_json(&dev, &raw)
@@ -475,7 +494,9 @@ pub async fn mount_action(
         }
     };
 
-    let (code, output) = run_transient(program, &args, Duration::from_secs(30)).await?;
+    let private_network = matches!(action, StorageMountAction::Fstrim);
+    let (code, output) =
+        run_transient(program, &args, Duration::from_secs(30), private_network).await?;
     if code != 0 {
         let first_err = output
             .lines()
