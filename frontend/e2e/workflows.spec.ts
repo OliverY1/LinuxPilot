@@ -71,6 +71,7 @@ async function confirmChange(page: Page, target: string) {
 test.describe.serial("LinuxPilot E2E workflows", () => {
   let context: BrowserContext;
   let page: Page;
+  let firstAuthAt = 0;
 
   test.beforeAll(async ({ browser }) => {
     context = await browser.newContext({
@@ -105,6 +106,7 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
     );
 
     // Wrong passwords are refused with the same message for regular and root accounts.
+    firstAuthAt = Date.now();
     await page.getByLabel("User name", { exact: true }).fill(user.username);
     await page.getByLabel("Password", { exact: true }).fill("not-the-password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -771,6 +773,7 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
   });
 
   test("TOTP 2FA setup, login with recovery code, and clean disable", async () => {
+    test.setTimeout(90_000);
     const { admin } = await accounts();
     const failures: string[] = [];
     const onPageError = (e: Error) => failures.push(e.message);
@@ -814,6 +817,13 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
       await expect(
         page.getByRole("button", { name: /Disable 2FA/ }),
       ).toBeVisible();
+
+      // Wait for the 60s auth rate-limit window from Test 1's initial attempts to
+      // roll over before submitting the 2FA recovery-code sign-in (8 req/min limit).
+      const remainingMs = 62_000 - (Date.now() - firstAuthAt);
+      if (remainingMs > 0) {
+        await page.waitForTimeout(remainingMs);
+      }
 
       // Sign out and verify first-step login prompts for TOTP, then sign in with a recovery code.
       await signOut(page);
