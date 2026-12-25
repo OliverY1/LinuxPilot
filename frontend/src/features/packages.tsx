@@ -580,7 +580,7 @@ export function Packages() {
                 key: "uris",
                 label: "Repository",
                 render: (s) => (
-                  <div>
+                  <div className="wrap-cell">
                     <div>{s.uris.join(", ")}</div>
                     <span className="muted">
                       {[s.suites.join(", "), s.components.join(" ")]
@@ -597,7 +597,7 @@ export function Packages() {
                   s.keyring_exists === false ? (
                     <Badge tone="warn">Missing keyring</Badge>
                   ) : (
-                    <span className="muted">
+                    <span className="muted wrap-cell">
                       {s.signed_by ?? "System keyring"}
                     </span>
                   ),
@@ -708,7 +708,7 @@ export function Packages() {
                   <Lock size={16} />
                   <input
                     aria-label="Package to hold"
-                    placeholder="Package name to hold, for example nginx"
+                    placeholder="Package name, e.g. nginx"
                     value={holdInput}
                     onChange={(e) => {
                       setHoldInput(e.target.value);
@@ -917,7 +917,7 @@ export function Packages() {
           <Search size={16} />
           <input
             aria-label="Search the package database"
-            placeholder="Search the package database"
+            placeholder="Search all installed packages (e.g. sudo, nginx)…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             maxLength={128}
@@ -941,6 +941,7 @@ export function Packages() {
           <DataTable
             rows={installed.data.packages}
             label="installed packages"
+            hideSearch
             columns={[
               {
                 key: "name",

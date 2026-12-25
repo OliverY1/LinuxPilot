@@ -379,7 +379,9 @@ main > * + * {
   color: var(--muted);
   padding: 1px 6px;
   border-radius: 4px;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.5;
 }
 .badge.good {
@@ -764,6 +766,16 @@ tbody tr:hover {
   align-items: center;
   gap: 5px;
 }
+.settings-panel .row-actions,
+.section-toolbar .row-actions,
+.stack .row-actions {
+  flex-wrap: wrap;
+}
+.wrap-cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 280px;
+}
 .text-button,
 .file-link {
   border: 0;
@@ -953,7 +965,7 @@ input[type="checkbox"] {
 }
 .toast {
   position: fixed;
-  bottom: 24px;
+  bottom: 48px;
   right: 24px;
   z-index: 90;
   display: flex;
@@ -1607,16 +1619,17 @@ select:user-invalid {
   flex-direction: column;
   min-height: 0;
   flex: 1;
+  overflow-x: auto;
 }
 .fm-list-header,
 .fm-list .fm-row {
   display: grid;
   grid-template-columns:
-    minmax(180px, 3fr) 90px minmax(90px, 1fr) minmax(140px, 1.3fr)
-    100px minmax(70px, 0.8fr);
-  gap: 12px;
+    minmax(140px, 2.6fr) 74px minmax(68px, 0.9fr) minmax(112px, 1.1fr)
+    88px minmax(64px, 0.8fr);
+  gap: 8px;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 10px;
 }
 .fm-list-header {
   min-height: 34px;
@@ -1688,7 +1701,7 @@ select:user-invalid {
   min-height: 0;
 }
 .fm-column {
-  flex: 0 0 240px;
+  flex: 0 0 208px;
   overflow-y: auto;
   border-right: 1px solid var(--line);
   padding: 4px;

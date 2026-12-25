@@ -1040,9 +1040,16 @@ pub async fn execute(
             let uid = id_field("Uid:");
             let gid = id_field("Gid:")
                 .ok_or_else(|| anyhow::anyhow!("Process group identity unavailable"))?;
+            let target_uid = uid.ok_or_else(|| {
+                anyhow::anyhow!("Only regular user processes (UID 1000–65533) can receive signals")
+            })?;
             anyhow::ensure!(
-                uid.is_some_and(|u| (1000..65534).contains(&u) && u != policy.api_uid),
-                "Only regular user processes can receive signals"
+                (1000..65534).contains(&target_uid),
+                "Only regular user processes (UID 1000–65533) can receive signals"
+            );
+            anyhow::ensure!(
+                target_uid != policy.api_uid,
+                "Processes owned by the LinuxPilot API service account cannot be signaled"
             );
             let mut stat = String::new();
             std::fs::File::open(format!("/proc/{pid}/stat"))?.read_to_string(&mut stat)?;

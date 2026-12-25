@@ -35,6 +35,7 @@ import {
 import { Modal, useActions } from "../components/dialog";
 import { RollbackBanner } from "../components/rollback";
 import { Button } from "../components/ui/button";
+import { isValidIp, validateCidr } from "../lib/net";
 
 const ROLLBACK_OPTIONS = [30, 60, 120, 180, 300] as const;
 
@@ -380,10 +381,12 @@ export function Network() {
     e.preventDefault();
     if (!addIpTarget) return;
     const cidr = cidrInput.trim();
-    if (!cidr || !cidr.includes("/")) {
-      setCidrError(
-        "Enter an IPv4 or IPv6 address with prefix length (e.g. 192.168.1.50/24).",
-      );
+    const cidrErr = validateCidr(cidr, {
+      forbidLoopbackAndLinkLocal: true,
+      forbidUnspecified: true,
+    });
+    if (cidrErr) {
+      setCidrError(cidrErr);
       return;
     }
     const iface = addIpTarget;
@@ -430,6 +433,21 @@ export function Network() {
     if (!destination) {
       setRouteError(
         "Enter 'default' or a CIDR destination (e.g. 10.20.0.0/16).",
+      );
+      return;
+    }
+    if (destination !== "default") {
+      const dstErr = validateCidr(destination, {
+        forbidLoopbackAndLinkLocal: true,
+      });
+      if (dstErr) {
+        setRouteError(dstErr);
+        return;
+      }
+    }
+    if (gateway && !isValidIp(gateway)) {
+      setRouteError(
+        "Enter a valid IPv4 or IPv6 gateway address (e.g. 192.168.1.1).",
       );
       return;
     }

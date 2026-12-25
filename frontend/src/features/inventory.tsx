@@ -163,9 +163,14 @@ export function LogViewer() {
     }
     return all;
   })();
-  const rows = combined.filter((r) =>
-    display(r.message).toLowerCase().includes(search.toLowerCase()),
-  );
+  const needle = search.trim().toLowerCase();
+  const rows = needle
+    ? combined.filter(
+        (r) =>
+          display(r.message).toLowerCase().includes(needle) ||
+          display(r.unit).toLowerCase().includes(needle),
+      )
+    : combined;
   function download() {
     const u = URL.createObjectURL(
       new Blob([JSON.stringify(rows, null, 2)], { type: "application/json" }),
@@ -237,7 +242,7 @@ export function LogViewer() {
         <Search size={16} />
         <input
           aria-label="Search log messages"
-          placeholder="Search the loaded messages…"
+          placeholder="Search loaded logs by message or service…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -257,6 +262,7 @@ export function LogViewer() {
           <DataTable
             rows={rows}
             label="log entries"
+            hideSearch
             columns={[
               {
                 key: "timestamp",

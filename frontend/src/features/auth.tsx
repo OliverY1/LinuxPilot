@@ -12,6 +12,7 @@ export function AuthPage({
   onSuccess: () => void;
 }) {
   const [error, setError] = useState(""),
+    [totpPrompt, setTotpPrompt] = useState(""),
     [busy, setBusy] = useState(false),
     [needsTotp, setNeedsTotp] = useState(false);
   const totpInputRef = useRef<HTMLInputElement>(null);
@@ -27,6 +28,7 @@ export function AuthPage({
     const totpRaw = String(form.get("totp_code") ?? "").trim();
     setBusy(true);
     setError("");
+    setTotpPrompt("");
     try {
       await mutate("/auth/login", {
         username: String(form.get("username") ?? "").trim(),
@@ -37,13 +39,15 @@ export function AuthPage({
       rememberAdministrative(administrative);
       onSuccess();
     } catch (e) {
-      if (
-        e instanceof ApiError &&
-        (e.code === "totp_required" || e.code === "invalid_totp")
-      ) {
+      if (e instanceof ApiError && e.code === "totp_required") {
         setNeedsTotp(true);
+        setTotpPrompt(e.message);
+      } else {
+        if (e instanceof ApiError && e.code === "invalid_totp") {
+          setNeedsTotp(true);
+        }
+        setError((e as Error).message);
       }
-      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -66,6 +70,7 @@ export function AuthPage({
             <code>sudo systemctl start linuxpilot-helper</code>.
           </Notice>
         )}
+        {totpPrompt && <Notice kind="info">{totpPrompt}</Notice>}
         {error && <Notice kind="error">{error}</Notice>}
         <form onSubmit={submit}>
           <label>

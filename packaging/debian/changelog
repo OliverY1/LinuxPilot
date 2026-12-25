@@ -1,3 +1,35 @@
+linuxpilot (1.0.0) unstable; urgency=medium
+
+  * Release LinuxPilot 1.0.0 following full live exploratory QA verification
+    across authentication/2FA, monitoring, processes, services, logs, users,
+    groups, file manager/revisions/ACLs, PTY terminal, networking, firewall,
+    storage, APT packages, SSH, Docker, scheduler, and backup/restore CLI.
+  * Fix SPA sub-route HTTP status codes (200 OK for valid application routes,
+    404 Not Found for unknown routes) and bundle SVG/ICO favicons to eliminate
+    browser console 404s.
+  * Handle stdout BrokenPipe cleanly in `linuxpilot --print-openapi` and add
+    clean `--help` output (exit 0) for `linuxpilot`, `backup`, `restore`, and
+    `linuxpilot-helper`.
+  * Harden HTTP security headers on all early middleware error responses
+    (including 403 invalid_origin and 429 rate_limited), add Retry-After on
+    429 responses, avoid burning password rate limits on valid initial
+    totp_required challenges, and clarify password error wording on elevation
+    and 2FA disable.
+  * Clarify process signaling protection errors (UID 1000-65533 vs API service
+    account), map non-empty directory removal to 409 directory_not_empty,
+    validate scheduler OnCalendar expressions with 400 invalid_input, support
+    /api/v1/packages?search= alias, and fix bracketed cdrom:[...] APT source
+    URI parsing.
+  * Add strict client-side IPv4/IPv6 CIDR, loopback/link-local, gateway IP,
+    and firewall port/range/CIDR validation before confirmation dialogs.
+  * Fix File Manager default scope for non-sudo and Limited access sessions,
+    preserve keyboard focus and add a toolbar Paste button for Ctrl+V after
+    folder navigation, fix List/Columns layout clipping at 1440x900, unify
+    installed package and journal log search bars, format Process inspect
+    details, and wrap wide tables and mobile security badges cleanly.
+
+ -- Oliver Youness <OliverY1@users.noreply.github.com>  Fri, 25 Dec 2026 14:15:00 +0100
+
 linuxpilot (0.17.3) unstable; urgency=medium
 
   * Expand Playwright E2E workflows to cover full TOTP 2FA setup/recovery/

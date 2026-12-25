@@ -30,6 +30,7 @@ import {
 import { Modal, useActions } from "../components/dialog";
 import { RollbackBanner } from "../components/rollback";
 import { Button } from "../components/ui/button";
+import { validateFirewallPort, validateIpOrCidr } from "../lib/net";
 
 const ROLLBACK_OPTIONS = [30, 60, 120, 180, 300] as const;
 
@@ -154,15 +155,19 @@ export function Firewall() {
     e.preventDefault();
     setFormError("");
     const trimmedPort = port.trim();
-    if (!trimmedPort) {
-      setFormError("Enter a port number (e.g. 22) or range (e.g. 8000:8100).");
-      return;
-    }
-    if (trimmedPort.includes(":") && protocol === "any") {
-      setFormError("Port ranges require selecting TCP or UDP.");
+    const portErr = validateFirewallPort(trimmedPort, protocol);
+    if (portErr) {
+      setFormError(portErr);
       return;
     }
     const trimmedFrom = from.trim();
+    if (trimmedFrom) {
+      const fromErr = validateIpOrCidr(trimmedFrom);
+      if (fromErr) {
+        setFormError(fromErr);
+        return;
+      }
+    }
     const trimmedComment = comment.trim();
     const change: FirewallChange = {
       action: "add_rule",

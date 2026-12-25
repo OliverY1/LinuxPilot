@@ -1,7 +1,26 @@
 # Implementation status
 
-LinuxPilot 0.17.3 is a **pre-RC, security-sensitive development release**.
-It has not yet undergone an independent third-party security audit. Updated 2026-12-17.
+LinuxPilot **1.0.0** is the first stable release of LinuxPilot (a security-sensitive
+server administration suite; it has not yet undergone an independent third-party
+security audit). Updated 2026-12-25.
+
+> **1.0.0 Completes Pre-1.0 QA Remediation & Release Polish**
+> resolving all 13 verified issues and key usability items documented in
+> [docs/exploratory-qa-0.17.3.md](docs/exploratory-qa-0.17.3.md): serves known SPA
+> sub-routes with `HTTP 200 OK` (keeping `404` for unknown routes), bundles SVG &
+> ICO favicons, handles `BrokenPipe` cleanly in `linuxpilot --print-openapi` and
+> adds exit-`0` `--help` across `linuxpilot`, `backup`, `restore`, and
+> `linuxpilot-helper`, applies security headers on all early middleware errors
+> (`403 invalid_origin`, `429 rate_limited` with `Retry-After`), refunds the
+> password rate-limit slot on valid `totp_required` challenges, clarifies process
+> signaling and elevation/2FA password errors, maps non-empty directory removal to
+> `409 directory_not_empty`, validates `OnCalendar` schedules with `400 invalid_input`,
+> fixes bracketed `cdrom:[...]` APT source parsing, accepts `/api/v1/packages?search=`,
+> adds strict client-side IPv4/IPv6 CIDR, loopback/link-local, gateway, and UFW
+> port/range validation, unifies Package & Log search bars, defaults non-`sudo` /
+> Limited-access File Manager sessions to `managed` scope, preserves keyboard focus
+> with a toolbar `Paste` button for `Ctrl+V`, fixes `1440×900` File Manager & wide
+> table clipping, formats Process details cleanly, and wraps mobile Security badges.
 
 > **0.17.3 adds Pre-RC E2E Coverage, Strict CI/Packaging Gates & Disposable VM Harnesses**
 > expanding `frontend/e2e/workflows.spec.ts` (full TOTP 2FA enrollment/recovery/disable,

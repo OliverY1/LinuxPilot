@@ -471,8 +471,23 @@ async fn bind_socket(policy: &Policy) -> anyhow::Result<tokio::net::UnixListener
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
+fn print_helper_usage() {
+    println!(
+        "linuxpilot-helper {} — privileged helper daemon for LinuxPilot\n\n\
+         Usage:\n  \
+           linuxpilot-helper [POLICY_FILE]          Run the privileged helper daemon (requires root)\n  \
+           linuxpilot-helper --check-policy [FILE]  Validate helper.toml and exit\n  \
+           linuxpilot-helper --version | -V         Print version and exit\n  \
+           linuxpilot-helper --help | -h            Print this help message and exit",
+        env!("CARGO_PKG_VERSION")
+    );
+}
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
+        print_helper_usage();
+        return Ok(());
+    }
     if matches!(args.get(1).map(String::as_str), Some("--version" | "-V")) {
         println!("linuxpilot-helper {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

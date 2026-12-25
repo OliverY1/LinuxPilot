@@ -65,6 +65,16 @@ impl From<std::io::Error> for ApiError {
                 "file_exists",
                 "A file or directory already exists at this path".into(),
             ),
+            std::io::ErrorKind::DirectoryNotEmpty => Self(
+                StatusCode::CONFLICT,
+                "directory_not_empty",
+                "Directory is not empty; remove its contents first".into(),
+            ),
+            _ if e.raw_os_error() == Some(libc::ENOTEMPTY) => Self(
+                StatusCode::CONFLICT,
+                "directory_not_empty",
+                "Directory is not empty; remove its contents first".into(),
+            ),
             _ => {
                 tracing::warn!(error = %e, "OS operation failed");
                 Self(

@@ -31,6 +31,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config {
             data_dir: dir.path().join("data"),
+            web_dir: dir.path().join("web"),
             file_root: dir.path().join("files"),
             helper_socket: dir.path().join("missing-helper.sock"),
             ..Config::default()
@@ -2939,7 +2940,7 @@ async fn openapi_spec_includes_new_routes_operations_and_version() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(doc["info"]["version"], "0.17.3");
+    assert_eq!(doc["info"]["version"], "1.0.0");
 
     // Previewing a NetworkManager persistent profile succeeds offline and targets .nmconnection.
     let (nm_st, nm_prev) = f
@@ -3107,4 +3108,121 @@ async fn healthz_and_trusted_proxy_rate_limiting_work_safely() {
         .await
         .unwrap();
     assert_eq!(blocked_spoofer.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(blocked_spoofer.headers().contains_key("retry-after"));
+    assert_eq!(
+        blocked_spoofer
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+}
+
+#[tokio::test]
+async fn v1_spa_routes_security_headers_and_dir_not_empty() {
+    let f = Fixture::new().await;
+    // Create a minimal index.html in web_dir to verify SPA routing status codes.
+    std::fs::create_dir_all(&f.state.config.web_dir).unwrap();
+    std::fs::write(
+        f.state.config.web_dir.join("index.html"),
+        "<!doctype html><title>LinuxPilot</title>",
+    )
+    .unwrap();
+
+    // Known SPA sub-routes return 200 OK with index.html; unknown routes return 404.
+    for path in ["/settings", "/security", "/files", "/packages", "/network"] {
+        let resp = f
+            .app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {path}");
+    }
+    let missing = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/nonexistent-route")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // 403 invalid_origin still carries standard security headers.
+    let bad_origin = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header("content-type", "application/json")
+                .header("origin", "https://evil.example")
+                .body(Body::from(
+                    json!({"username": "alice", "password": "pw"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        bad_origin
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        bad_origin
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Deleting a non-empty managed directory returns 409 directory_not_empty.
+    let admin = f.session(Access::Administrative).await;
+    assert_eq!(
+        f.call(
+            "POST",
+            "/files/directory",
+            Some(&admin),
+            json!({ "path": "nonempty" })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.call(
+            "PUT",
+            "/files/content",
+            Some(&admin),
+            json!({ "path": "nonempty/child.txt", "content": "hi", "confirmed": true })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (del_st, del_body) = f
+        .call(
+            "POST",
+            "/files/delete",
+            Some(&admin),
+            json!({ "path": "nonempty", "confirmed": true }),
+        )
+        .await;
+    assert_eq!(del_st, StatusCode::CONFLICT);
+    assert_eq!(del_body["error"]["code"], "directory_not_empty");
+    assert!(
+        del_body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not empty")
+    );
 }

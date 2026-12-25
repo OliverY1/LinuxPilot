@@ -99,7 +99,11 @@ export function Processes() {
             render: (p) => {
               const uid = p.uid ?? Number(p.user);
               const protectedProc =
-                p.pid <= 1 || !Number.isFinite(uid) || uid < 1000;
+                p.pid <= 1 ||
+                !Number.isFinite(uid) ||
+                uid < 1000 ||
+                uid >= 65534 ||
+                p.username === "linuxpilot";
               return (
                 <div className="row-actions">
                   <Button
@@ -158,12 +162,44 @@ export function Processes() {
       >
         {detail && (
           <dl className="details-list">
-            {Object.entries(detail).map(([k, v]) => (
-              <div key={k}>
-                <dt>{k.replaceAll("_", " ")}</dt>
-                <dd>{v ?? "Unavailable"}</dd>
-              </div>
-            ))}
+            <div>
+              <dt>PID</dt>
+              <dd>{detail.pid}</dd>
+            </div>
+            <div>
+              <dt>Name</dt>
+              <dd>{detail.name}</dd>
+            </div>
+            <div>
+              <dt>User</dt>
+              <dd>
+                {detail.username &&
+                detail.uid !== null &&
+                detail.uid !== undefined
+                  ? `${detail.username} (UID ${detail.uid})`
+                  : (detail.user ?? "Unavailable")}
+              </dd>
+            </div>
+            <div>
+              <dt>CPU</dt>
+              <dd>{detail.cpu.toFixed(1)}%</dd>
+            </div>
+            <div>
+              <dt>Memory</dt>
+              <dd>{bytes(detail.memory)}</dd>
+            </div>
+            <div>
+              <dt>State</dt>
+              <dd>{detail.status}</dd>
+            </div>
+            <div>
+              <dt>Started</dt>
+              <dd>
+                {detail.start_time > 0
+                  ? new Date(detail.start_time * 1000).toLocaleString()
+                  : "Unavailable"}
+              </dd>
+            </div>
           </dl>
         )}
       </Modal>

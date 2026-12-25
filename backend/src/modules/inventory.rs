@@ -583,11 +583,24 @@ fn parse_one_line_entry(trimmed: &str) -> Option<(String, String, Vec<String>, O
         }
         after = after[end + 1..].trim_start();
     }
-    let mut parts = after.split_whitespace();
-    let uri = parts.next()?.to_string();
+    let (uri, remainder) = if let Some(after_cdrom) = after.strip_prefix("cdrom:[") {
+        let close = after_cdrom.find(']')?;
+        let after_bracket = &after_cdrom[close + 1..];
+        let trailing_len = after_bracket
+            .find(char::is_whitespace)
+            .unwrap_or(after_bracket.len());
+        let uri_len = "cdrom:[".len() + close + 1 + trailing_len;
+        (&after[..uri_len], after[uri_len..].trim_start())
+    } else {
+        let mut parts = after.splitn(2, char::is_whitespace);
+        let u = parts.next()?;
+        (u, parts.next().unwrap_or("").trim_start())
+    };
+    let uri = uri.to_string();
     if !is_apt_uri(&uri) {
         return None;
     }
+    let mut parts = remainder.split_whitespace();
     let suite = parts.next().unwrap_or("").to_string();
     let components: Vec<String> = parts.map(String::from).collect();
     Some((uri, suite, components, signed_by))
@@ -1650,6 +1663,21 @@ Conf openssl (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-security [amd64])
         assert_eq!(rows[3]["format"], "deb822");
         assert_eq!(rows[3]["enabled"], true);
         assert_eq!(rows[3]["keyring_exists"], false);
+    }
+
+    #[test]
+    fn parses_cdrom_uri_with_spaces_as_single_token() {
+        let parsed = parse_one_line_entry(
+            "deb cdrom:[Linux Mint 22.2 _Zara_ - Release amd64 20250828]/ noble contrib main",
+        )
+        .expect("cdrom source entry");
+        assert_eq!(
+            parsed.0,
+            "cdrom:[Linux Mint 22.2 _Zara_ - Release amd64 20250828]/"
+        );
+        assert_eq!(parsed.1, "noble");
+        assert_eq!(parsed.2, vec!["contrib".to_string(), "main".to_string()]);
+        assert_eq!(parsed.3, None);
     }
 
     #[test]

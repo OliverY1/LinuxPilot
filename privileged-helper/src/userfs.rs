@@ -59,6 +59,14 @@ fn map_io_error(err: std::io::Error) -> HelperResponse {
             codes::FILE_EXISTS,
             "A file or folder already exists at this path",
         ),
+        std::io::ErrorKind::DirectoryNotEmpty => err_resp(
+            codes::OPERATION_REJECTED,
+            "Directory is not empty; remove its contents first",
+        ),
+        _ if err.raw_os_error() == Some(libc::ENOTEMPTY) => err_resp(
+            codes::OPERATION_REJECTED,
+            "Directory is not empty; remove its contents first",
+        ),
         _ => err_resp(
             codes::OPERATION_REJECTED,
             format!("Filesystem operation failed: {err}"),

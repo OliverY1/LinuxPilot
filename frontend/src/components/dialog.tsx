@@ -156,7 +156,9 @@ export function ActionsProvider({ children }: { children: ReactNode }) {
             </dl>
             {error && <Notice kind="error">{error}</Notice>}
             <label>
-              Type <strong>{pending.target}</strong> to confirm
+              <span>
+                Type <strong>{pending.target}</strong> to confirm
+              </span>
               <input
                 autoComplete="off"
                 value={text}

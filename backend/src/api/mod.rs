@@ -151,7 +151,7 @@ pub async fn service_detail(a: Auth, Path(name): Path<String>) -> ApiResult<Json
 }
 #[derive(Default, Deserialize)]
 pub struct Search {
-    #[serde(default)]
+    #[serde(default, alias = "search")]
     pub q: String,
 }
 pub async fn packages(a: Auth, ApiQuery(q): ApiQuery<Search>) -> ApiResult<Json<Value>> {
@@ -801,6 +801,42 @@ pub async fn run_job_worker(s: AppState, mut rx: tokio::sync::mpsc::Receiver<Que
         s.publish_job(&job.job_id).await;
     }
 }
+async fn validate_operation_preflight(operation: &Operation) -> ApiResult<()> {
+    operation.validate_input().map_err(ApiError::bad)?;
+    if let Operation::SchedulerUpsert { job } = operation
+        && std::path::Path::new("/usr/bin/systemd-analyze").is_file()
+    {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::process::Command::new("/usr/bin/systemd-analyze")
+                .args(["calendar", "--", job.on_calendar.trim()])
+                .env_clear()
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .env("LC_ALL", "C")
+                .env("LANG", "C")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        if let Ok(Ok(output)) = out
+            && !output.status.success()
+        {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(ApiError::bad(if detail.is_empty() {
+                format!("Invalid systemd OnCalendar schedule '{}'", job.on_calendar)
+            } else {
+                format!(
+                    "Invalid systemd OnCalendar schedule '{}': {}",
+                    job.on_calendar, detail
+                )
+            }));
+        }
+    }
+    Ok(())
+}
 pub async fn operate(
     State(s): State<AppState>,
     a: Auth,
@@ -808,7 +844,7 @@ pub async fn operate(
 ) -> ApiResult<Json<Value>> {
     a.require(body.operation.permission())?;
     let token = a.admin_token()?;
-    body.operation.validate_input().map_err(ApiError::bad)?;
+    validate_operation_preflight(&body.operation).await?;
     if !body.confirmed {
         return Err(ApiError::bad("Explicit confirmation is required"));
     }
@@ -914,7 +950,7 @@ pub async fn operate_async(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     a.require(body.operation.permission())?;
     let token = a.admin_token()?;
-    body.operation.validate_input().map_err(ApiError::bad)?;
+    validate_operation_preflight(&body.operation).await?;
     if !body.confirmed {
         return Err(ApiError::bad("Explicit confirmation is required"));
     }

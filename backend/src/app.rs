@@ -134,6 +134,59 @@ impl AppState {
         Ok(state)
     }
 }
+/// Private response extension used by `auth::login` to signal that a valid
+/// password triggered a 2FA challenge (`totp_required`) and should not consume
+/// an extra slot in the password brute-force rate-limit bucket.
+#[derive(Clone, Copy)]
+pub struct RefundAuthLimit;
+
+const SPA_ROUTES: &[&str] = &[
+    "/monitoring",
+    "/processes",
+    "/users",
+    "/groups",
+    "/permissions",
+    "/files",
+    "/services",
+    "/logs",
+    "/packages",
+    "/firewall",
+    "/ssh",
+    "/docker",
+    "/scheduler",
+    "/network",
+    "/storage",
+    "/terminal",
+    "/security",
+    "/settings",
+];
+
+fn apply_security_headers(response: &mut Response, path: &str, secure_cookies: bool) {
+    let h = response.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            .parse()
+            .unwrap(),
+    );
+    h.insert(
+        "permissions-policy",
+        "camera=(), microphone=(), geolocation=()".parse().unwrap(),
+    );
+    if path.starts_with("/api/") || path == "/healthz" {
+        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    }
+    if secure_cookies {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            "max-age=31536000".parse().unwrap(),
+        );
+    }
+}
+
 pub fn router(s: AppState) -> Router {
     let api = Router::new()
         .route("/auth/status", get(auth::status))
@@ -253,19 +306,23 @@ pub fn router(s: AppState) -> Router {
                 "Unknown API endpoint".into(),
             )
         });
-    let web = ServeDir::new(&s.config.web_dir)
-        .not_found_service(ServeFile::new(s.config.web_dir.join("index.html")));
-    Router::new()
+    let index_html = s.config.web_dir.join("index.html");
+    let web = ServeDir::new(&s.config.web_dir).not_found_service(ServeFile::new(&index_html));
+    let mut app = Router::new()
         .route("/healthz", get(crate::api::healthz))
-        .nest("/api/v1", api)
-        .fallback_service(web)
+        .nest("/api/v1", api);
+    for route in SPA_ROUTES {
+        app = app.route_service(route, ServeFile::new(&index_html));
+    }
+    app.fallback_service(web)
         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .with_state(s)
 }
 async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
-    if path.starts_with("/api/") {
+    let mut auth_limit_key: Option<String> = None;
+    let mut response = if path.starts_with("/api/") {
         let peer_ip = req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
@@ -299,44 +356,48 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
             ("api", 600u32)
         };
         let key = format!("{bucket}:{ip}");
+        if login {
+            auth_limit_key = Some(key.clone());
+        }
         let mut limits = s.limits.lock().await;
         if limits.len() >= 10000 {
             limits.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(60));
         }
-        if limits.len() >= 10000 && !limits.contains_key(&key) {
-            return ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "Try again later".into(),
-            )
-            .into_response();
-        }
-        let item = limits.entry(key).or_insert((Instant::now(), 0));
-        if item.0.elapsed() >= Duration::from_secs(60) {
-            *item = (Instant::now(), 0);
-        }
-        item.1 += 1;
-        if item.1 > max_requests {
-            return ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "Too many requests; try again in a minute".into(),
-            )
-            .into_response();
-        }
+        let rate_limited = if limits.len() >= 10000 && !limits.contains_key(&key) {
+            Some((60u64, "Try again later"))
+        } else {
+            let item = limits.entry(key).or_insert((Instant::now(), 0));
+            if item.0.elapsed() >= Duration::from_secs(60) {
+                *item = (Instant::now(), 0);
+            }
+            item.1 += 1;
+            if item.1 > max_requests {
+                let remaining = 60u64.saturating_sub(item.0.elapsed().as_secs()).max(1);
+                Some((remaining, "Too many requests; try again in a minute"))
+            } else {
+                None
+            }
+        };
         drop(limits);
-        if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        if let Some((retry_after, msg)) = rate_limited {
+            let mut r =
+                ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited", msg.into()).into_response();
+            r.headers_mut().insert(
+                header::RETRY_AFTER,
+                retry_after.to_string().parse().unwrap(),
+            );
+            r
+        } else if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
             if req.headers().get("origin").and_then(|v| v.to_str().ok())
                 != Some(&s.config.public_origin)
             {
-                return ApiError(
+                ApiError(
                     StatusCode::FORBIDDEN,
                     "invalid_origin",
                     "Request origin is not permitted".into(),
                 )
-                .into_response();
-            }
-            if !login {
+                .into_response()
+            } else if !login {
                 match auth::from_headers(&s, req.headers()).await {
                     Ok(a)
                         if auth::constant_eq(
@@ -345,38 +406,35 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or(""),
                             &a.csrf,
-                        ) => {}
-                    Ok(_) => {
-                        return ApiError(
-                            StatusCode::FORBIDDEN,
-                            "invalid_csrf",
-                            "CSRF token is missing or invalid".into(),
-                        )
-                        .into_response();
+                        ) =>
+                    {
+                        next.run(req).await
                     }
-                    Err(e) => return e.into_response(),
+                    Ok(_) => ApiError(
+                        StatusCode::FORBIDDEN,
+                        "invalid_csrf",
+                        "CSRF token is missing or invalid".into(),
+                    )
+                    .into_response(),
+                    Err(e) => e.into_response(),
                 }
+            } else {
+                next.run(req).await
             }
+        } else {
+            next.run(req).await
+        }
+    } else {
+        next.run(req).await
+    };
+    if let Some(key) = auth_limit_key
+        && response.extensions().get::<RefundAuthLimit>().is_some()
+    {
+        let mut limits = s.limits.lock().await;
+        if let Some(item) = limits.get_mut(&key) {
+            item.1 = item.1.saturating_sub(1);
         }
     }
-    let mut response = next.run(req).await;
-    let h = response.headers_mut();
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    h.insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
-    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".parse().unwrap());
-    h.insert(
-        "permissions-policy",
-        "camera=(), microphone=(), geolocation=()".parse().unwrap(),
-    );
-    if path.starts_with("/api/") || path == "/healthz" {
-        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    }
-    if s.config.secure_cookies {
-        h.insert(
-            header::STRICT_TRANSPORT_SECURITY,
-            "max-age=31536000".parse().unwrap(),
-        );
-    }
+    apply_security_headers(&mut response, &path, s.config.secure_cookies);
     response
 }

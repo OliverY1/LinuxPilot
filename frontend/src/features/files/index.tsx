@@ -137,7 +137,7 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
   const isRoot = auth.uid === 0;
   const [prefs, setPrefs] = usePreferences();
   const [scope, setScope] = useState<FileScope>(
-    permissions ? "managed" : isRoot ? "root" : "home",
+    permissions || !auth.administrator ? "managed" : isRoot ? "root" : "home",
   );
   const [dir, setDir] = useState(ROOT),
     [back, setBack] = useState<string[]>([]),
@@ -252,6 +252,19 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
     }
     // Only when a folder finishes loading, not on every filter keystroke.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q.data, dir]);
+  // Keep keyboard focus inside the file list when navigating folders so Ctrl+V
+  // and navigation keys continue working right after double-clicking a folder.
+  useEffect(() => {
+    if (!q.data || q.data.path !== dir) return;
+    const active = document.activeElement;
+    if (
+      !active ||
+      active === document.body ||
+      active.closest(".fm-view") !== null
+    ) {
+      listRef.current?.focus({ preventScroll: true });
+    }
   }, [q.data, dir]);
   // Drop selected names that disappeared after a refresh or a filter.
   useEffect(() => {
@@ -1317,6 +1330,17 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
           )}
           {canWrite && (
             <>
+              {clipboard && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  title="Paste copied or cut items into this folder (Ctrl+V)"
+                  onClick={() => paste()}
+                >
+                  <ClipboardPaste size={15} />
+                  Paste
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -1478,16 +1502,36 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
             <Loading />
           ) : q.error ? (
             <div className="fm-view-error">
-              <Failure error={q.error} retry={() => void q.refetch()} />
+              {q.error instanceof ApiError &&
+              q.error.code === "administrative_access_required" &&
+              !auth.can_administer ? (
+                <Notice>
+                  <strong>Administrator access required for Home folder</strong>
+                  <p>
+                    Browsing <code>Home ({auth.username})</code> requires server
+                    administrator access, and <code>{auth.username}</code> is
+                    not a member of the <code>sudo</code> group. You can still
+                    browse <strong>Managed files</strong>.
+                  </p>
+                </Notice>
+              ) : (
+                <Failure error={q.error} retry={() => void q.refetch()} />
+              )}
               <div className="row-actions">
-                <Button variant="outline" onClick={() => navigate(ROOT)}>
-                  Go to{" "}
-                  {scope === "root"
-                    ? "/"
-                    : scope === "home"
-                      ? `Home (${auth.username})`
-                      : rootName}
-                </Button>
+                {!(
+                  q.error instanceof ApiError &&
+                  q.error.code === "administrative_access_required" &&
+                  !auth.can_administer
+                ) && (
+                  <Button variant="outline" onClick={() => navigate(ROOT)}>
+                    Go to{" "}
+                    {scope === "root"
+                      ? "/"
+                      : scope === "home"
+                        ? `Home (${auth.username})`
+                        : rootName}
+                  </Button>
+                )}
                 {(scope === "home" || scope === "root") && (
                   <Button
                     variant="outline"
@@ -1594,7 +1638,13 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
               : "Every path is confined to this directory"
           }
         >
-          <code>{q.data?.root ?? ""}</code>
+          <code>
+            {q.data?.root
+              ? dir === ROOT
+                ? q.data.root
+                : `${q.data.root.replace(/\/$/, "")}/${dir}`
+              : ""}
+          </code>
         </span>
       </footer>
       {menu && (

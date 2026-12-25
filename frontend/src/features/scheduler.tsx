@@ -279,7 +279,9 @@ export function Scheduler() {
           {
             key: "schedule",
             label: "Schedule",
-            render: (r) => <code>{r.schedule || "—"}</code>,
+            render: (r) => (
+              <code className="wrap-cell">{r.schedule || "—"}</code>
+            ),
           },
           {
             key: "active",
@@ -302,12 +304,16 @@ export function Scheduler() {
           {
             key: "next_run",
             label: "Next run",
-            render: (r) => r.next_run ?? "—",
+            render: (r) => (
+              <span className="wrap-cell">{r.next_run ?? "—"}</span>
+            ),
           },
           {
             key: "last_run",
             label: "Last trigger",
-            render: (r) => r.last_run ?? "—",
+            render: (r) => (
+              <span className="wrap-cell">{r.last_run ?? "—"}</span>
+            ),
           },
           {
             key: "actions",

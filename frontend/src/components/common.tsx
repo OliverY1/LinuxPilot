@@ -50,11 +50,13 @@ export function Failure({
   error: Error;
   retry?: () => void;
 }) {
+  const isAdminGate =
+    error instanceof ApiError &&
+    error.code === "administrative_access_required";
   return (
     <Notice kind="error">
       <strong>
-        {error instanceof ApiError &&
-        error.code === "administrative_access_required"
+        {isAdminGate
           ? "Administrative access required"
           : error instanceof ApiError && error.status === 403
             ? "Permission denied"
@@ -63,7 +65,7 @@ export function Failure({
               : "Could not load this view"}
       </strong>
       <p>{error.message}</p>
-      {retry && (
+      {retry && !isAdminGate && (
         <Button variant="outline" size="sm" onClick={retry}>
           Try again
         </Button>
@@ -112,19 +114,23 @@ export function DataTable<T extends object>({
   rows,
   columns,
   label = "records",
+  hideSearch = false,
 }: {
   rows: T[];
   columns: Column<T>[];
   label?: string;
+  hideSearch?: boolean;
 }) {
   const [search, setSearch] = useState(""),
     [sort, setSort] = useState(""),
     [desc, setDesc] = useState(false),
     [page, setPage] = useState(0);
   const filtered = useMemo(() => {
-    const data = rows.filter((r) =>
-      JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
-    );
+    const data = hideSearch
+      ? [...rows]
+      : rows.filter((r) =>
+          JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
+        );
     const col = columns.find((c) => c.key === sort);
     if (col)
       data.sort((a, b) => {
@@ -141,24 +147,28 @@ export function DataTable<T extends object>({
         );
       });
     return data;
-  }, [rows, columns, search, sort, desc]);
+  }, [rows, columns, search, sort, desc, hideSearch]);
   const pages = Math.max(1, Math.ceil(filtered.length / 25)),
     current = Math.min(page, pages - 1);
   return (
     <div className="panel table-panel">
       <div className="table-tools">
-        <label className="search">
-          <Search size={16} />
-          <input
-            aria-label={`Search ${label}`}
-            placeholder={`Search ${label}…`}
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(0);
-            }}
-          />
-        </label>
+        {!hideSearch ? (
+          <label className="search">
+            <Search size={16} />
+            <input
+              aria-label={`Search ${label}`}
+              placeholder={`Search ${label}…`}
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
+            />
+          </label>
+        ) : (
+          <span />
+        )}
         <span className="muted">
           {filtered.length.toLocaleString()} {label}
         </span>

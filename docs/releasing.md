@@ -108,6 +108,12 @@ versioned migrations during startup. A migration failure prevents startup.
 Running services are restarted by package hooks; inspect journal errors after
 upgrade and review the helper policy's `services` list.
 
+### Upgrading from 0.17.x to 1.0.0
+
+1.0.0 is a drop-in upgrade from 0.17.x with zero new schema migrations (`0007` remains the latest schema) and no `/etc/linuxpilot/linuxpilot.toml` or `/etc/linuxpilot/helper.toml` changes required:
+
+- Resolves all 13 verified issues and key usability polish items from live exploratory QA (`docs/exploratory-qa-0.17.3.md`): `200 OK` SPA sub-routes (`404` for unknown routes), bundled SVG/ICO favicons, `BrokenPipe`-safe `--print-openapi` and exit-`0` `--help` on both binaries, security headers on all early middleware errors + `Retry-After` on `429`, 2FA `totp_required` rate-limit fairness and info styling, `cdrom:[...]` APT source parsing, `/api/v1/packages?search=` alias, `409 directory_not_empty`, `400 invalid_input` scheduler calendar validation, strict client-side Network/Firewall IP/CIDR/port validation, unified Package/Log search, non-`sudo`/Limited-access File Manager `managed` default scope, `Ctrl+V` focus + toolbar Paste, and responsive table/badge layout fixes.
+
 ### Upgrading from 0.17.0 to 0.17.3
 
 0.17.1–0.17.3 are drop-in upgrades with zero new schema migrations (`0007` remains the latest schema):

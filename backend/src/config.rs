@@ -143,7 +143,7 @@ impl Config {
                 return Self::load_file(std::path::Path::new(&path));
             }
             _ => anyhow::bail!(
-                "Usage: linuxpilot [--config FILE] | --version | --check-config [--config FILE] | --print-openapi"
+                "Usage: linuxpilot [--config FILE] | --version | --help | --check-config [--config FILE] | --print-openapi | backup [--config FILE] --output PATH | restore [--config FILE] --input PATH (--verify-only | --apply)"
             ),
         };
         cfg.validate()?;

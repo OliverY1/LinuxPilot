@@ -104,24 +104,58 @@ async fn shutdown_signal() {
     }
 }
 
+fn write_stdout_line(text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    match out
+        .write_all(text.as_bytes())
+        .and_then(|()| out.write_all(b"\n"))
+    {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn print_usage() {
+    let _ = write_stdout_line(&format!(
+        "linuxpilot {} — self-hosted Linux server administration daemon\n\n\
+         Usage:\n  \
+           linuxpilot [--config FILE]                                     Run the web & API server\n  \
+           linuxpilot --check-config [--config FILE]                      Validate linuxpilot.toml and exit\n  \
+           linuxpilot --print-openapi                                     Print the OpenAPI 3.1.0 schema JSON\n  \
+           linuxpilot backup [--config FILE] --output PATH                Create a verified .lpbackup bundle\n  \
+           linuxpilot restore [--config FILE] --input PATH (--verify-only | --apply)\n                                                                         Verify or restore a .lpbackup bundle\n  \
+           linuxpilot --version | -V                                      Print version and exit\n  \
+           linuxpilot --help | -h                                         Print this help message and exit",
+        env!("CARGO_PKG_VERSION")
+    ));
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            print_usage();
+            return Ok(());
+        }
         Some("--version" | "-V") => {
-            println!("linuxpilot {}", env!("CARGO_PKG_VERSION"));
+            write_stdout_line(&format!("linuxpilot {}", env!("CARGO_PKG_VERSION")))?;
             return Ok(());
         }
         Some("--print-openapi") => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&linuxpilot::modules::openapi::document())?
-            );
+            let doc = serde_json::to_string_pretty(&linuxpilot::modules::openapi::document())?;
+            write_stdout_line(&doc)?;
             return Ok(());
         }
         Some("--check-config") => {
             let cfg = match args.get(1).map(String::as_str) {
                 None => Config::default(),
+                Some("--help" | "-h") => {
+                    write_stdout_line("Usage: linuxpilot --check-config [--config FILE]")?;
+                    return Ok(());
+                }
                 Some("--config") => {
                     let path = args
                         .get(2)
@@ -141,6 +175,13 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("backup") => {
+            if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+                write_stdout_line(
+                    "Usage: linuxpilot backup [--config FILE] --output PATH\n\n\
+                     Creates a mode-0600, SHA-256-checksummed .lpbackup bundle via online SQLite VACUUM INTO.",
+                )?;
+                return Ok(());
+            }
             unsafe {
                 libc::umask(0o077);
             }
@@ -191,6 +232,14 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("restore") => {
+            if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+                write_stdout_line(
+                    "Usage: linuxpilot restore [--config FILE] --input PATH (--verify-only | --apply)\n\n\
+                     Verifies SHA-256 checksums, schema compatibility, and the audit hash chain.\n\
+                     Stop linuxpilot.service before running --apply.",
+                )?;
+                return Ok(());
+            }
             unsafe {
                 libc::umask(0o077);
             }

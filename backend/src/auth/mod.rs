@@ -446,11 +446,14 @@ pub async fn login(
             revoke_admin_token(result.admin_token).await;
             s.audit(Some(&username), "auth.login", "", "totp_required")
                 .await?;
-            return Err(ApiError(
+            let mut resp = ApiError(
                 StatusCode::UNAUTHORIZED,
                 "totp_required",
                 "Enter the 6-digit authenticator code or a recovery code".into(),
-            ));
+            )
+            .into_response();
+            resp.extensions_mut().insert(crate::app::RefundAuthLimit);
+            return Ok(resp);
         };
         let secret_b32: String = row.get("secret_b32");
         let last_used_step: Option<i64> = row.get("last_used_step");
@@ -523,7 +526,11 @@ pub async fn enable_administrative(
         return Ok(Json(json!({"administrator":true})));
     }
     if !valid_login_password(&body.password) {
-        return Err(authentication_failed());
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "authentication_failed",
+            "Wrong password".into(),
+        ));
     }
     // The helper decides from live group membership, so an account that was
     // added to `sudo` after signing in can turn administrative access on.
@@ -537,12 +544,15 @@ pub async fn enable_administrative(
     .await;
     let response = match response {
         Ok(r) => r,
-        Err(e) => {
+        Err(mut e) => {
             if e.1 == "not_administrator" {
                 sqlx::query("UPDATE sessions SET can_administer=0 WHERE token_hash=?")
                     .bind(&auth.session_hash)
                     .execute(&s.db)
                     .await?;
+            }
+            if e.1 == "authentication_failed" {
+                e.2 = "Wrong password".into();
             }
             s.audit(Some(&auth.username), "auth.administrative", "on", e.1)
                 .await?;
@@ -735,7 +745,11 @@ pub async fn totp_disable(
             .filter(|r| r.get::<i64, _>("enabled") != 0)
             .ok_or_else(|| ApiError::bad("Two-factor authentication is not enabled"))?;
     if !valid_login_password(&body.password) {
-        return Err(authentication_failed());
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "authentication_failed",
+            "Wrong password".into(),
+        ));
     }
     let response = helper::call(
         &s,
@@ -748,7 +762,10 @@ pub async fn totp_disable(
     .await;
     let response = match response {
         Ok(r) => r,
-        Err(e) => {
+        Err(mut e) => {
+            if e.1 == "authentication_failed" {
+                e.2 = "Wrong password".into();
+            }
             s.audit(Some(&auth.username), "auth.2fa.disable", "", e.1)
                 .await?;
             return Err(e);

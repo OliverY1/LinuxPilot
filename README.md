@@ -21,7 +21,7 @@ Manage Debian, Ubuntu, and Raspberry Pi OS servers from your browser—without c
 ![LinuxPilot Overview with administrative access, live WebSocket telemetry, and server health summary](docs/screenshots/overview.png)
 
 > [!NOTE]
-> **Active development release (`0.17.3`):** LinuxPilot is a security-sensitive server administration tool approaching its `1.0.0-rc1` candidate and has not yet undergone an independent third-party security audit. Keep access private over an SSH tunnel, VPN, or TLS reverse proxy, and review [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) before installing.
+> **LinuxPilot `1.0.0`:** LinuxPilot is a self-hosted, privilege-separated server administration suite built with Rust and React. Keep access private over an SSH tunnel, VPN, or TLS reverse proxy, and review [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [docs/security-model.md](docs/security-model.md) before installing (an independent third-party security audit has not yet been performed).
 
 ---
 
@@ -100,7 +100,7 @@ cargo build --release --workspace --locked
 scripts/build-deb.sh
 
 # Install the generated package from target/packages/
-sudo scripts/install.sh target/packages/linuxpilot_0.17.3_amd64.deb
+sudo scripts/install.sh target/packages/linuxpilot_1.0.0_amd64.deb
 ```
 
 ### Access securely
@@ -119,6 +119,7 @@ Open `http://127.0.0.1:8080`, sign in with `root` or your Linux account, click *
 
 | Version | Highlights |
 | :--- | :--- |
+| **1.0.0** | First stable `1.0.0` release: resolves all 13 verified issues and key UX findings from live exploratory QA (`docs/exploratory-qa-0.17.3.md`) — 200 OK SPA sub-route serving with 404 for unknown paths, bundled SVG/ICO favicons, BrokenPipe-safe `--print-openapi` & clean `--help` across both binaries, security headers on all early middleware errors + `Retry-After` on `429` + 2FA challenge rate-limit fairness, strict client-side Network/Firewall IP/CIDR/port validation, unified server-backed Package & Log search, File Manager non-`sudo`/Limited-access default scope, `Ctrl+V` focus + toolbar Paste, `1440×900` List/Columns & wide-table layout fixes, `cdrom:[...]` APT parsing, `409 directory_not_empty`, and `400 invalid_input` scheduler calendar validation. |
 | **0.17.3** | Pre-RC release hardening: expanded Playwright E2E coverage (full TOTP 2FA setup/recovery/disable, file revisions & recursive permission dialogs, binary editor overwrite protection, package holds/unattended-upgrades, persistent network profile previews, `/ws/jobs` realtime frames, Terminal reconnect), CI Node 24 actions + strict `scripts/verify-deb.sh` gate (lintian error gate, `<= 4 MiB` `.deb` & `<= 16 MiB` installed budgets, `THIRD-PARTY-NOTICES` + `linuxpilot(8)` verification), expanded `scripts/disposable-privileged-test.sh`, and new `scripts/test-deb-lifecycle.sh`. |
 | **0.17.2** | Full-codebase security & stability audit (56 fixes across backend, privileged helper, packaging & frontend): multi-header `X-Forwarded-For` and IPv4-mapped IPv6 proxy matching, user-lock session revocation, TOTP/WS/audit-chain race fixes, masked POSIX ACL & journal cursor pagination fixes, transient `systemd-run` PTY shells & `ufw`, bidirectional PTY & docker pipe deadlock fixes, `00-linuxpilot-*.network` for `systemd-networkd`, `flock`-serialized rollbacks, `RootFs` symlink/virtual-FS guards, and binary-file overwrite protection in the editor. |
 | **0.17.1** | Ultra-lightweight storage & RAM optimization: compact SQLite metrics snapshots capped at 2,000 rows with `INCREMENTAL` auto-vacuum & startup compaction (shrinking 7-day DB size by >99%), Rust `opt-level = "z"` + fat LTO + narrowed `tokio` features, and `-Zxz` `.deb` packaging (`~2.7 MB` `.deb`, `~9 MB` installed, `~17–25 MB` RAM). |
