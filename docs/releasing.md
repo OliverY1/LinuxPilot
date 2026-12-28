@@ -76,25 +76,31 @@ Also back up `/etc/linuxpilot/helper.toml` (root-owned `0600`) and `/srv/linuxpi
 separately. Because `.lpbackup` bundles contain session digests, TOTP secrets,
 and audit history, encrypt them at rest and restrict access to administrators.
 
-## Signed release pipeline and verification (0.17.0)
+## Signed release pipeline and verification (1.0.1+)
 
-- `.github/workflows/ci.yml` and `.github/workflows/release.yml` build deterministic
-  `amd64` and `arm64` `.deb` packages inside `ubuntu:22.04` containers (`libc6 >= 2.35`
-  floor, compatible with Ubuntu 22.04 LTS, Debian 12, Raspberry Pi OS Bookworm,
-  Ubuntu 24.04 LTS, and Debian 13), enforcing `SOURCE_DATE_EPOCH` and running
-  `scripts/verify-deb.sh` as a strict gate (`libc6` floor, `.deb <= 4 MiB`,
-  `Installed-Size <= 16 MiB`, `THIRD-PARTY-NOTICES`, `linuxpilot(8)`, and
-  `lintian --fail-on error`).
-- Tagged releases (`v*.*.*`) publish `.deb` packages, `SHA256SUMS`, a CycloneDX 1.5
-  SBOM (`scripts/generate-sbom.py`), GitHub Artifact Attestations (Sigstore), and
-  — when `GPG_PRIVATE_KEY` is configured — detached GPG signatures (`SHA256SUMS.asc`,
-  `linuxpilot-release-key.asc`) and a signed static APT repository archive
-  (`scripts/build-apt-repo.sh`).
+- `.github/workflows/release.yml` builds deterministic multi-distro packages across
+  all major systemd Linux server families, enforcing `SOURCE_DATE_EPOCH`, lightweight
+  size budgets, licensing notices, manpage presence, and per-distro glibc floors:
+  - **Debian / Ubuntu / Raspberry Pi OS (`.deb`):** built inside `ubuntu:22.04`
+    (`amd64` + `arm64`, `glibc <= 2.35`), verified with `scripts/verify-deb.sh` (`lintian --fail-on error`).
+  - **RHEL 9 / Rocky 9 / AlmaLinux 9 / Fedora (`.rpm` EL9) & Universal `.tar.gz`:**
+    built inside `rockylinux:9` (`x86_64` + `aarch64`, `glibc <= 2.34`), verified with
+    `scripts/verify-rpm.sh` and `scripts/verify-tarball.sh`.
+  - **openSUSE Leap 15.6+ / Tumbleweed / SLES (`.rpm` SUSE):** built inside
+    `opensuse/leap:15.6` (`x86_64` + `aarch64`, `glibc <= 2.38`), verified with `scripts/verify-rpm.sh`.
+  - **Arch Linux (`.pkg.tar.zst`):** built inside `archlinux:latest` (`x86_64`),
+    verified with `scripts/verify-arch.sh`.
+- Tagged releases (`v*.*.*`) publish `.deb`, `.rpm`, `.pkg.tar.zst`, and universal
+  `.tar.gz` packages, `SHA256SUMS`, a CycloneDX 1.5 SBOM (`scripts/generate-sbom.py`),
+  static APT (`scripts/build-apt-repo.sh`) and RPM (`scripts/build-rpm-repo.sh`)
+  repository archives, GitHub Artifact Attestations (Sigstore), and — when
+  `GPG_PRIVATE_KEY` is configured — detached GPG signatures (`SHA256SUMS.asc`,
+  `linuxpilot-release-key.asc`).
 - Verify downloaded release artifacts before installing:
 
 ```bash
-sha256sum -c SHA256SUMS
-gh attestation verify linuxpilot_*_amd64.deb --owner OliverY1
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify linuxpilot_* --owner OliverY1
 # When GPG signatures are published:
 gpg --verify SHA256SUMS.asc SHA256SUMS
 ```

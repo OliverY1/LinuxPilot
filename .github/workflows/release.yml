@@ -46,7 +46,7 @@ jobs:
         env:
           LINUXPILOT_E2E_SYSTEM: "1"
 
-  build:
+  build-deb:
     needs: verify
     strategy:
       matrix:
@@ -56,7 +56,7 @@ jobs:
       image: ubuntu:22.04
     steps:
       - uses: actions/checkout@v7
-      - name: Install build dependencies (glibc 2.35 floor)
+      - name: Install Debian/Ubuntu build dependencies (glibc 2.35 floor)
         run: |
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
@@ -78,17 +78,110 @@ jobs:
           name: release-deb-${{ matrix.runner }}
           path: target/packages/*.deb
 
+  build-rpm-el9:
+    needs: verify
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: rockylinux:9
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install RHEL/Rocky/Alma/Fedora build dependencies (glibc 2.34 floor)
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            ca-certificates gcc pkgconf-pkg-config pam-devel \
+            rpm-build git python3 xz tar gzip findutils
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          ARCH=$(uname -m)
+          NODE_ARCH=$([ "$ARCH" = "aarch64" ] && echo "arm64" || echo "x64")
+          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+      - run: npm ci --prefix frontend && npm run build --prefix frontend
+      - run: cargo build --release --workspace --locked
+      - run: scripts/build-rpm.sh --distro el9
+      - name: Verify EL9 RPM size budget, glibc 2.34 floor, and contents
+        run: scripts/verify-rpm.sh
+      - name: Build & verify universal Linux systemd tarball (glibc 2.34 floor)
+        run: |
+          scripts/build-tarball.sh
+          scripts/verify-tarball.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-el9-${{ matrix.runner }}
+          path: |
+            target/packages/*.rpm
+            target/packages/*.tar.gz
+
+  build-rpm-suse:
+    needs: verify
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: opensuse/leap:15.6
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install openSUSE/SLES build dependencies (glibc 2.38 floor)
+        run: |
+          zypper --non-interactive refresh
+          zypper --non-interactive install --no-recommends \
+            ca-certificates curl gcc pkg-config pam-devel \
+            rpm-build git-core python311 xz tar gzip findutils
+          ln -sf /usr/bin/python3.11 /usr/local/bin/python3
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          ARCH=$(uname -m)
+          NODE_ARCH=$([ "$ARCH" = "aarch64" ] && echo "arm64" || echo "x64")
+          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+      - run: npm ci --prefix frontend && npm run build --prefix frontend
+      - run: cargo build --release --workspace --locked
+      - run: scripts/build-rpm.sh --distro suse
+      - name: Verify openSUSE/SLES RPM size budget, glibc 2.38 floor, and contents
+        run: scripts/verify-rpm.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-suse-${{ matrix.runner }}
+          path: target/packages/*.rpm
+
+  build-arch:
+    needs: verify
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Arch Linux build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel pam git python curl xz tar gzip zstd
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+      - run: npm ci --prefix frontend && npm run build --prefix frontend
+      - run: cargo build --release --workspace --locked
+      - run: scripts/build-arch.sh
+      - name: Verify Arch Linux package size budget and contents
+        run: scripts/verify-arch.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-arch-x86_64
+          path: target/packages/*.pkg.tar.zst
+
   publish:
-    needs: build
+    needs: [build-deb, build-rpm-el9, build-rpm-suse, build-arch]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends createrepo-c
       - uses: actions/download-artifact@v8
         with:
-          pattern: release-deb-*
+          pattern: release-*
           path: dist-release
           merge-multiple: true
-      - name: Generate CycloneDX SBOM, SHA256SUMS, and optional GPG/APT artifacts
+      - name: Generate CycloneDX SBOM, SHA256SUMS, APT & RPM repos, and optional GPG signatures
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -96,7 +189,16 @@ jobs:
           VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           python3 scripts/generate-sbom.py --output "dist-release/linuxpilot_${VER}_sbom.cdx.json"
-          (cd dist-release && sha256sum linuxpilot_*.deb linuxpilot_*_sbom.cdx.json > SHA256SUMS)
+          (
+            cd dist-release
+            sha256sum \
+              linuxpilot_*.deb \
+              linuxpilot-*.rpm \
+              linuxpilot-*.pkg.tar.zst \
+              linuxpilot_*_linux_*.tar.gz \
+              linuxpilot_*_sbom.cdx.json \
+              > SHA256SUMS
+          )
           if [[ -n "$GPG_PRIVATE_KEY" ]]; then
             echo "$GPG_PRIVATE_KEY" | gpg --batch --import
             KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
@@ -109,15 +211,21 @@ jobs:
             fi
             gpg --batch --yes --armor --export "$KEY_ID" > dist-release/linuxpilot-release-key.asc
             GPG_KEY_ID="$KEY_ID" scripts/build-apt-repo.sh --out apt-repo dist-release/linuxpilot_*.deb
+            GPG_KEY_ID="$KEY_ID" scripts/build-rpm-repo.sh --out rpm-repo dist-release/linuxpilot-*.rpm
           else
             scripts/build-apt-repo.sh --out apt-repo dist-release/linuxpilot_*.deb
+            scripts/build-rpm-repo.sh --out rpm-repo dist-release/linuxpilot-*.rpm
           fi
           tar -czf "dist-release/linuxpilot_${VER}_apt-repo.tar.gz" -C apt-repo .
+          tar -czf "dist-release/linuxpilot_${VER}_rpm-repo.tar.gz" -C rpm-repo .
       - name: Attest build provenance (Sigstore / GitHub Artifact Attestations)
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist-release/linuxpilot_*.deb
+            dist-release/linuxpilot-*.rpm
+            dist-release/linuxpilot-*.pkg.tar.zst
+            dist-release/linuxpilot_*_linux_*.tar.gz
             dist-release/linuxpilot_*_sbom.cdx.json
             dist-release/SHA256SUMS
       - name: Create GitHub Release

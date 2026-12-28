@@ -1,0 +1,50 @@
+# Maintainer: Oliver Youness <OliverY1@users.noreply.github.com>
+pkgname=linuxpilot
+pkgver=1.0.1
+pkgrel=1
+pkgdesc='Native single-host Linux server administration'
+arch=('x86_64' 'aarch64')
+url='https://github.com/OliverY1/LinuxPilot'
+license=('MIT')
+depends=('glibc' 'pam' 'systemd' 'iproute2' 'shadow')
+optdepends=(
+    'acl: POSIX ACL inspection and editing'
+    'smartmontools: SMART disk health telemetry'
+    'ufw: UFW firewall management'
+)
+backup=('etc/linuxpilot/linuxpilot.toml' 'etc/pam.d/linuxpilot')
+install=linuxpilot.install
+options=('!strip' '!debug')
+
+package() {
+    if [[ -n "${LINUXPILOT_STAGE:-}" && -d "${LINUXPILOT_STAGE}" ]]; then
+        cp -a "${LINUXPILOT_STAGE}/." "${pkgdir}/"
+        return 0
+    fi
+    local repo_root="${LINUXPILOT_REPO_ROOT:-$(realpath "${startdir}/../..")}"
+    install -Dm755 "${repo_root}/target/release/linuxpilot" "${pkgdir}/usr/bin/linuxpilot"
+    install -Dm755 "${repo_root}/target/release/linuxpilot-helper" "${pkgdir}/usr/libexec/linuxpilot/linuxpilot-helper"
+    install -d "${pkgdir}/usr/share/linuxpilot/web"
+    cp -r "${repo_root}/frontend/dist/." "${pkgdir}/usr/share/linuxpilot/web/"
+    find "${pkgdir}/usr/share/linuxpilot/web" -type d -exec chmod 0755 {} +
+    find "${pkgdir}/usr/share/linuxpilot/web" -type f -exec chmod 0644 {} +
+    install -Dm644 "${repo_root}/packaging/linuxpilot.toml" "${pkgdir}/etc/linuxpilot/linuxpilot.toml"
+    install -Dm644 "${repo_root}/packaging/pam/linuxpilot.redhat" "${pkgdir}/etc/pam.d/linuxpilot"
+    install -Dm644 "${repo_root}/packaging/helper.toml.example" "${pkgdir}/usr/share/linuxpilot/helper.toml.example"
+    install -Dm644 "${repo_root}/packaging/linuxpilot.service" "${pkgdir}/usr/lib/systemd/system/linuxpilot.service"
+    install -Dm644 "${repo_root}/packaging/linuxpilot-helper.service" "${pkgdir}/usr/lib/systemd/system/linuxpilot-helper.service"
+    install -d "${pkgdir}/usr/share/doc/linuxpilot"
+    cp -r "${repo_root}/docs" "${pkgdir}/usr/share/doc/linuxpilot/"
+    rm -rf "${pkgdir}/usr/share/doc/linuxpilot/docs/screenshots"
+    install -Dm644 "${repo_root}/README.md" "${repo_root}/LICENSE" "${repo_root}/SECURITY.md" \
+        "${repo_root}/CONTRIBUTING.md" "${repo_root}/IMPLEMENTATION_STATUS.md" "${repo_root}/IMPLEMENTATION_PLAN.md" \
+        "${repo_root}/packaging/debian/copyright" \
+        "${pkgdir}/usr/share/doc/linuxpilot/"
+    install -Dm644 "${repo_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    gzip -9n < "${repo_root}/packaging/debian/changelog" > "${pkgdir}/usr/share/doc/linuxpilot/changelog.gz"
+    install -d "${pkgdir}/usr/share/man/man8"
+    gzip -9n < "${repo_root}/packaging/man/linuxpilot.8" > "${pkgdir}/usr/share/man/man8/linuxpilot.8.gz"
+    chmod 0644 "${pkgdir}/usr/share/doc/linuxpilot/changelog.gz" "${pkgdir}/usr/share/man/man8/linuxpilot.8.gz"
+    python3 "${repo_root}/scripts/generate-third-party-notices.py" --output "${pkgdir}/usr/share/doc/linuxpilot/THIRD-PARTY-NOTICES"
+    chmod 0644 "${pkgdir}/usr/share/doc/linuxpilot/THIRD-PARTY-NOTICES"
+}

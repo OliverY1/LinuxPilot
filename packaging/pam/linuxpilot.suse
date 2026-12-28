@@ -1,0 +1,6 @@
+#%PAM-1.0
+# PAM service used by linuxpilot-helper to check Linux account passwords for
+# the web interface on openSUSE and SUSE Linux Enterprise systems.
+auth       include      common-auth
+account    required     pam_nologin.so
+account    include      common-account

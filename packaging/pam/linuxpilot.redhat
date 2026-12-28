@@ -1,0 +1,6 @@
+#%PAM-1.0
+# PAM service used by linuxpilot-helper to check Linux account passwords for
+# the web interface on RHEL, Rocky, AlmaLinux, Fedora, and Arch Linux systems.
+auth       include      system-auth
+account    required     pam_nologin.so
+account    include      system-auth

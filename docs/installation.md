@@ -1,18 +1,38 @@
 # Installation and remote access
 
-Initial target systems are Debian/Ubuntu with systemd on amd64/arm64 and compatible
-Raspberry Pi OS. A native amd64 package is built during local validation; fresh
-VM installation and ARM64 validation must be completed before claiming support
-for specific distribution releases. The development host is an Ubuntu-derived
-Linux Mint system. Do not install on a production server yet.
+LinuxPilot publishes native packages for major systemd Linux server distributions:
 
-Build and inspect a package using README instructions. Inspect with
-`dpkg-deb --info FILE.deb` and `dpkg-deb --contents FILE.deb`. Installation requires
-an OS administrator; running the web application as root is rejected.
+- **Debian 12/13, Ubuntu 22.04/24.04 LTS, Raspberry Pi OS:** `.deb` (`amd64`, `arm64`, built in `ubuntu:22.04` with a `glibc 2.35` floor)
+- **RHEL 9, Rocky Linux 9, AlmaLinux 9, Oracle Linux 9, CentOS Stream 9, Fedora Server:** `.rpm` (`el9`, `x86_64`, `aarch64`, built in `rockylinux:9` with a `glibc 2.34` floor)
+- **openSUSE Leap 15.6+ / Tumbleweed, SLES 15+:** `.rpm` (`suse`, `x86_64`, `aarch64`, built in `opensuse/leap:15.6` with a `glibc 2.38` floor)
+- **Arch Linux:** `.pkg.tar.zst` (`x86_64`, plus `packaging/arch/PKGBUILD` for `x86_64`/`aarch64`)
+- **Other systemd Linux distributions:** universal `.tar.gz` (`x86_64`, `aarch64`, `glibc 2.34` floor) with bundled `install.sh` and `uninstall.sh`
+
+Installation requires an OS administrator; running the web application as root is rejected.
 
 ```sh
-sudo scripts/install.sh /absolute/path/to/linuxpilot_0.17.0_amd64.deb
+# Debian / Ubuntu / Raspberry Pi OS
+sudo apt-get install ./linuxpilot_*_amd64.deb
+
+# RHEL / Rocky / AlmaLinux / Fedora
+sudo dnf install ./linuxpilot-*-1.el9.x86_64.rpm
+
+# openSUSE / SLES
+sudo zypper install --allow-unsigned-rpm ./linuxpilot-*-1.suse.x86_64.rpm
+
+# Arch Linux
+sudo pacman -U ./linuxpilot-*-1-x86_64.pkg.tar.zst
+
+# Universal systemd tarball
+tar -xzf linuxpilot_*_linux_x86_64.tar.gz && sudo ./linuxpilot-*/install.sh
 ```
+
+Or use `sudo scripts/install.sh /absolute/path/to/package` from a repository checkout (auto-detects `.deb`, `.rpm`, `.pkg.tar.zst`, and `.tar.gz`).
+
+**Distro notes:**
+- **Admin group:** Debian/Ubuntu packages default `admin_groups` to `["sudo"]`; RPM (`el9`/`suse`) and Arch packages configure `admin_groups = ["wheel"]` on first install in `/etc/linuxpilot/helper.toml`.
+- **PAM service:** Debian/Ubuntu packages install `@include common-auth`, SUSE installs `include common-auth`, and RHEL/Fedora/Arch packages install `include system-auth` in `/etc/pam.d/linuxpilot`.
+- **Optional distro tools:** APT package management and UFW firewall features automatically activate on hosts with `apt`/`ufw` installed and degrade cleanly to unavailable notices on DNF/Zypper/Pacman or non-UFW servers. On SELinux-enforcing RPM servers, inspect audit denials (`ausearch -m avc`) if enabling custom service or file roots outside `/srv/linuxpilot/files`.
 
 Open http://127.0.0.1:8080 and sign in with `root` or a regular Linux account on
 the server, as with cockpit. Any regular account (UID 1000 or higher with a login

@@ -31,6 +31,12 @@ linuxpilot (1.0.1) unstable; urgency=medium
     password step, TOTP reset on username edit, user-menu dismiss), Admin
     (SSH key & group rename checks), and sync Playwright E2E 2FA setup test.
 
+  * Add native multi-distro release packaging and verification across major
+    systemd Linux server families: RHEL/Rocky/AlmaLinux/Fedora EL9 .rpm
+    (x86_64/aarch64, glibc 2.34 floor, static RPM repo), openSUSE/SLES .rpm
+    (x86_64/aarch64), Arch Linux .pkg.tar.zst + PKGBUILD, universal glibc 2.34
+    systemd .tar.gz installer, and upgrade zbus to 6.9.0 (RUSTSEC-2026-0724).
+
  -- Oliver Youness <OliverY1@users.noreply.github.com>  Mon, 28 Dec 2026 22:30:00 +0100
 
 linuxpilot (1.0.0) unstable; urgency=medium

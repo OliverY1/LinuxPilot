@@ -72,23 +72,30 @@ For deeper design details, see [docs/architecture.md](docs/architecture.md) and 
 
 ## Quick Start
 
-### Install from a `.deb` release
+### Install from a release package
 
-Prebuilt packages for `amd64` and `arm64` with `SHA256SUMS` are published on [GitHub Releases](https://github.com/OliverY1/LinuxPilot/releases):
+Prebuilt packages with `SHA256SUMS`, CycloneDX SBOM, and Sigstore attestations are published on [GitHub Releases](https://github.com/OliverY1/LinuxPilot/releases) for all major systemd Linux server distributions:
+
+| Distribution Family | Package Format | Architectures | Install Command |
+| :--- | :--- | :--- | :--- |
+| **Debian 12/13, Ubuntu 22.04/24.04 LTS, Raspberry Pi OS** | `.deb` (`glibc >= 2.35`) | `amd64`, `arm64` | `sudo apt-get install ./linuxpilot_*.deb` |
+| **RHEL 9, Rocky 9, AlmaLinux 9, Oracle Linux 9, CentOS Stream 9, Fedora Server** | `.rpm` (`el9`, `glibc >= 2.34`) | `x86_64`, `aarch64` | `sudo dnf install ./linuxpilot-*.el9.*.rpm` |
+| **openSUSE Leap 15.6+ / Tumbleweed, SLES 15+** | `.rpm` (`suse`, `glibc >= 2.38`) | `x86_64`, `aarch64` | `sudo zypper install --allow-unsigned-rpm ./linuxpilot-*.suse.*.rpm` |
+| **Arch Linux** | `.pkg.tar.zst` (+ `packaging/arch/PKGBUILD`) | `x86_64` | `sudo pacman -U ./linuxpilot-*.pkg.tar.zst` |
+| **Other systemd Linux distros** | `.tar.gz` (`glibc >= 2.34`) | `x86_64`, `aarch64` | `tar -xzf linuxpilot_*_linux_*.tar.gz && sudo ./linuxpilot-*/install.sh` |
+
+Verify downloaded artifacts before installing:
 
 ```sh
-# 1. Download the release package and checksums (substitute arm64 on Raspberry Pi / ARM servers)
 curl -fsSLO https://github.com/OliverY1/LinuxPilot/releases/latest/download/SHA256SUMS
-# Download the matching linuxpilot_<version>_<arch>.deb from Releases, then verify:
 sha256sum -c SHA256SUMS --ignore-missing
-
-# 2. Install both systemd services (linuxpilot + linuxpilot-helper)
-sudo apt-get install ./linuxpilot_*.deb
 ```
+
+*(Note: APT package management and UFW firewall pages are active on hosts where `apt`/`ufw` are installed and degrade cleanly on DNF/Zypper/Pacman servers; on RPM/Arch systems administrative access defaults to the `wheel` group in `/etc/linuxpilot/helper.toml`.)*
 
 ### Build from source
 
-Requires Debian, Ubuntu, or Raspberry Pi OS with systemd, a current stable Rust toolchain, Node.js 24, `libpam0g-dev`, and `dpkg-dev` (for `.deb` packaging):
+Requires a systemd Linux distribution, a current stable Rust toolchain, Node.js 24, PAM development headers (`libpam0g-dev` on Debian/Ubuntu, `pam-devel` on RHEL/Fedora/openSUSE, `pam` on Arch), and your distro's packaging tool (`dpkg-dev`, `rpm-build`, or `base-devel`):
 
 ```sh
 git clone https://github.com/OliverY1/LinuxPilot.git
@@ -97,10 +104,16 @@ cd LinuxPilot
 npm ci --prefix frontend
 npm run build --prefix frontend
 cargo build --release --workspace --locked
-scripts/build-deb.sh
+
+# Build the package for your distro:
+scripts/build-deb.sh                 # Debian / Ubuntu / Raspberry Pi OS
+scripts/build-rpm.sh --distro el9    # RHEL / Rocky / Alma / Fedora
+scripts/build-rpm.sh --distro suse   # openSUSE / SLES
+scripts/build-arch.sh                # Arch Linux
+scripts/build-tarball.sh             # Universal systemd Linux tarball
 
 # Install the generated package from target/packages/
-sudo scripts/install.sh target/packages/linuxpilot_1.0.1_amd64.deb
+sudo scripts/install.sh target/packages/linuxpilot_*
 ```
 
 ### Access securely
