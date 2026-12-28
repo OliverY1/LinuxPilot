@@ -133,7 +133,9 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
     ).toHaveCount(0);
     await page.getByRole("link", { name: "File Manager" }).click();
     await expect(
-      page.getByText("Turn on administrative access to do this"),
+      page.getByText(
+        /Administrator access required for (File manager|Home folder)/,
+      ),
     ).toBeVisible();
     await page
       .getByRole("navigation", { name: "Main navigation" })
@@ -779,6 +781,13 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
     const onPageError = (e: Error) => failures.push(e.message);
     page.on("pageerror", onPageError);
     try {
+      // Wait for the 60s auth rate-limit window from Test 1's initial attempts to
+      // roll over before running 2FA setup, sign-in, and disable (8 req/min limit).
+      const remainingMs = 62_000 - (Date.now() - firstAuthAt);
+      if (remainingMs > 0) {
+        await page.waitForTimeout(remainingMs);
+      }
+
       await page.getByRole("link", { name: "Settings", exact: true }).click();
       await expect(
         page.getByRole("heading", { name: "Two-factor authentication (TOTP)" }),
@@ -824,13 +833,6 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
       await expect(
         page.getByRole("button", { name: /Disable 2FA/ }),
       ).toBeVisible();
-
-      // Wait for the 60s auth rate-limit window from Test 1's initial attempts to
-      // roll over before submitting the 2FA recovery-code sign-in (8 req/min limit).
-      const remainingMs = 62_000 - (Date.now() - firstAuthAt);
-      if (remainingMs > 0) {
-        await page.waitForTimeout(remainingMs);
-      }
 
       // Sign out and verify first-step login prompts for TOTP, then sign in with a recovery code.
       await signOut(page);

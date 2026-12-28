@@ -91,7 +91,7 @@ jobs:
       - name: Install RHEL/Rocky/Alma/Fedora build dependencies (glibc 2.34 floor)
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            ca-certificates gcc pkgconf-pkg-config pam-devel \
+            ca-certificates gcc make pkgconf-pkg-config pam-devel \
             rpm-build git python3 xz tar gzip findutils
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -128,9 +128,10 @@ jobs:
         run: |
           zypper --non-interactive refresh
           zypper --non-interactive install --no-recommends \
-            ca-certificates curl gcc pkg-config pam-devel \
+            ca-certificates curl gcc make pkg-config pam-devel \
             rpm-build git-core python311 xz tar gzip findutils
           ln -sf /usr/bin/python3.11 /usr/local/bin/python3
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           ARCH=$(uname -m)
