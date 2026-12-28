@@ -279,6 +279,13 @@ describe("settings", () => {
       }),
     );
 
+    fireEvent.change(await screen.findByLabelText("Linux password for alice"), {
+      target: { value: "correct-horse-battery-staple" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to authenticator setup" }),
+    );
+
     expect(
       await screen.findByRole("img", { name: "Authenticator QR code" }),
     ).toBeInTheDocument();

@@ -49,12 +49,13 @@ export function LogViewer() {
     retry: false,
   });
   useEffect(() => {
-    setOlderEntries([]);
-    setLiveEntries([]);
+    if (!q.data) return;
     setMoreError("");
-    setNextCursor(q.data?.next_cursor ?? null);
-    setHasMore(!!q.data?.has_more);
-  }, [q.data]);
+    if (olderEntries.length === 0) {
+      setNextCursor(q.data.next_cursor ?? null);
+      setHasMore(!!q.data.has_more);
+    }
+  }, [q.data, olderEntries.length]);
   useEffect(() => {
     filterEpoch.current += 1;
     setOlderEntries([]);

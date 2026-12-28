@@ -154,4 +154,21 @@ describe("ssh", () => {
       }),
     );
   });
+
+  it("refuses empty apply when no managed drop-in exists yet", async () => {
+    const { mutate } = setup({
+      status: {
+        ...SSH_STATUS,
+        managed_exists: false,
+        managed: {},
+      },
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Validate & apply/ }),
+    );
+    expect(
+      await screen.findByText(/Set at least one SSH override before applying/),
+    ).toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+  });
 });

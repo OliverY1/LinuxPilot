@@ -338,14 +338,35 @@ fn reopen_entry(
     }
 }
 
-fn open_single_regular_file(file_root: &Path, path: &str) -> anyhow::Result<cap_std::fs::File> {
+fn open_single_entry(
+    file_root: &Path,
+    path: &str,
+) -> anyhow::Result<(cap_std::fs::File, EntryKind)> {
     let segments = validate_confined_segments(path)?;
     let mut curr_dir = open_root_dir(file_root)?;
     for seg in &segments[..segments.len() - 1] {
         let (_, next_dir) = open_dir_nofollow(&curr_dir, seg)?;
         curr_dir = next_dir;
     }
-    open_regular_nofollow(&curr_dir, segments.last().expect("non-empty segments"))
+    let last = segments.last().expect("non-empty segments");
+    let sym = curr_dir.symlink_metadata(last)?;
+    anyhow::ensure!(
+        !sym.is_symlink(),
+        "Symbolic links cannot have permissions, ownership, or ACLs modified"
+    );
+    if sym.is_file() {
+        return Ok((open_regular_nofollow(&curr_dir, last)?, EntryKind::File));
+    }
+    if sym.is_dir() {
+        let (file, _) = open_dir_nofollow(&curr_dir, last)?;
+        let m = file.metadata()?;
+        anyhow::ensure!(
+            m.is_dir() && (m.mode() & 0o6000) == 0,
+            "Only non-special directories can be changed"
+        );
+        return Ok((file, EntryKind::Dir));
+    }
+    anyhow::bail!("Only regular files and directories are permitted")
 }
 
 async fn run_setfacl_on_fds(spec: &str, fds: &[i32]) -> anyhow::Result<()> {
@@ -393,10 +414,10 @@ pub fn chmod(
         "setuid, setgid, special and world-writable modes are prohibited"
     );
     if !recursive {
-        let file = open_single_regular_file(file_root, path)?;
+        let (entry, _kind) = open_single_entry(file_root, path)?;
         let target_mode = effective_mode(mode, false);
         anyhow::ensure!(
-            unsafe { libc::fchmod(file.as_raw_fd(), target_mode as libc::mode_t) } == 0,
+            unsafe { libc::fchmod(entry.as_raw_fd(), target_mode as libc::mode_t) } == 0,
             "Permission update denied: {}",
             std::io::Error::last_os_error()
         );
@@ -426,9 +447,9 @@ pub fn chown(
     recursive: bool,
 ) -> anyhow::Result<Option<Value>> {
     if !recursive {
-        let file = open_single_regular_file(file_root, path)?;
+        let (entry, _kind) = open_single_entry(file_root, path)?;
         anyhow::ensure!(
-            unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } == 0,
+            unsafe { libc::fchown(entry.as_raw_fd(), uid, gid) } == 0,
             "Ownership update denied: {}",
             std::io::Error::last_os_error()
         );
@@ -460,9 +481,9 @@ pub async fn set_acl(
         "Invalid or prohibited POSIX ACL specification"
     );
     if !recursive {
-        let file = open_single_regular_file(file_root, path)?;
+        let (entry, _kind) = open_single_entry(file_root, path)?;
         let spec = format_acl_spec(entries);
-        run_setfacl_on_fds(&spec, &[file.as_raw_fd()]).await?;
+        run_setfacl_on_fds(&spec, &[entry.as_raw_fd()]).await?;
         return Ok(None);
     }
 
@@ -588,15 +609,18 @@ mod tests {
     }
 
     #[test]
-    fn non_recursive_preserves_single_file_mode_and_rejects_directories() {
+    fn non_recursive_updates_single_file_or_directory_and_rejects_symlinks() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("root");
         std::fs::create_dir_all(root.join("dir")).unwrap();
         std::fs::write(root.join("file.txt"), "hi").unwrap();
+        symlink("file.txt", root.join("file-link")).unwrap();
 
         assert!(chmod(&root, "file.txt", 0o640, false).unwrap().is_none());
         assert_eq!(mode_of(&root.join("file.txt")), 0o640);
-        assert!(chmod(&root, "dir", 0o640, false).is_err());
+        assert!(chmod(&root, "dir", 0o750, false).unwrap().is_none());
+        assert_eq!(mode_of(&root.join("dir")), 0o750);
+        assert!(chmod(&root, "file-link", 0o640, false).is_err());
     }
 
     #[test]
@@ -815,5 +839,77 @@ mod tests {
 
         symlink("a.txt", root.join("tree/link")).unwrap();
         assert!(chown(&root, "tree", uid, gid, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn non_recursive_chmod_chown_and_acl_support_single_directory_without_recursing() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let dir = root.join("single-dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let child = dir.join("child.txt");
+        std::fs::write(&child, "keep-me").unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        // Non-recursive chmod changes only the directory itself, leaving children untouched.
+        let res = chmod(&root, "single-dir", 0o750, false).unwrap();
+        assert!(res.is_none());
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(
+            std::fs::metadata(&child).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+
+        // Non-recursive chown succeeds on the directory.
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        assert!(
+            chown(&root, "single-dir", uid, gid, false)
+                .unwrap()
+                .is_none()
+        );
+
+        // Non-recursive symlink directory is still refused.
+        symlink("single-dir", root.join("dir-link")).unwrap();
+        assert!(chmod(&root, "dir-link", 0o750, false).is_err());
+        assert!(chown(&root, "dir-link", uid, gid, false).is_err());
+
+        // Non-recursive ACL succeeds on a directory when setfacl is installed.
+        if Path::new("/usr/bin/setfacl").is_file() {
+            let acl = vec![
+                AclEntry {
+                    subject_type: AclSubjectType::User,
+                    subject: None,
+                    read: true,
+                    write: true,
+                    execute: true,
+                },
+                AclEntry {
+                    subject_type: AclSubjectType::Group,
+                    subject: None,
+                    read: true,
+                    write: false,
+                    execute: true,
+                },
+                AclEntry {
+                    subject_type: AclSubjectType::Other,
+                    subject: None,
+                    read: false,
+                    write: false,
+                    execute: false,
+                },
+            ];
+            assert!(
+                set_acl(&root, "single-dir", &acl, false)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(set_acl(&root, "dir-link", &acl, false).await.is_err());
+        }
     }
 }

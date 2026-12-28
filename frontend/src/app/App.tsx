@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense } from "react";
+import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -66,7 +66,11 @@ function Session() {
     client = useQueryClient();
   const me = useQuery({
     queryKey: ["me", generation],
-    queryFn: () => api<Auth>("/auth/me"),
+    queryFn: async () => {
+      const data = await api<Auth>("/auth/me");
+      if (data.csrf) setCsrf(data.csrf);
+      return data;
+    },
     retry: false,
   });
   const signedOut = me.error instanceof ApiError && me.error.status === 401;
@@ -76,6 +80,11 @@ function Session() {
     enabled: signedOut,
     retry: false,
   });
+  useEffect(() => {
+    if (me.data?.csrf) {
+      setCsrf(me.data.csrf);
+    }
+  }, [me.data?.csrf]);
   function refresh() {
     setCsrf("");
     client.clear();
@@ -91,7 +100,6 @@ function Session() {
         onSuccess={refresh}
       />
     );
-  setCsrf(me.data.csrf);
   return (
     <SessionContext.Provider value={{ auth: me.data, refresh }}>
       <ActionsProvider>
@@ -106,9 +114,30 @@ function Layout({ auth, refresh }: { auth: Auth; refresh: () => void }) {
       () => localStorage.getItem("linuxpilot-theme") ?? "dark",
     ),
     [logoutError, setLogoutError] = useState<Error | null>(null);
+  const userMenuRef = useRef<HTMLDetailsElement>(null);
   const location = useLocation(),
     client = useQueryClient(),
     metrics = useLiveMetrics();
+  useEffect(() => {
+    function handleOutsideClick(e: MouseEvent) {
+      const el = userMenuRef.current;
+      if (el?.open && !el.contains(e.target as Node)) {
+        el.open = false;
+      }
+    }
+    function handleEscape(e: KeyboardEvent) {
+      const el = userMenuRef.current;
+      if (e.key === "Escape" && el?.open) {
+        el.open = false;
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
   const item = groups
     .flatMap((g) => g.items)
     .find((i) => i.path === location.pathname);
@@ -181,7 +210,7 @@ function Layout({ auth, refresh }: { auth: Auth; refresh: () => void }) {
               {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
             </Button>
             <AccessSwitch />
-            <details className="user-menu">
+            <details ref={userMenuRef} className="user-menu">
               <summary aria-label={`Account ${auth.username}`}>
                 <UserRound size={16} />
                 <span>{auth.username}</span>

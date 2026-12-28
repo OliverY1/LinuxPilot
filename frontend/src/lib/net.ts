@@ -65,11 +65,77 @@ export function isValidIp(raw: string): boolean {
   return isValidIpv4(raw) || isValidIpv6(raw);
 }
 
+export function ipFamily(raw: string): 4 | 6 | null {
+  if (isValidIpv4(raw)) return 4;
+  if (isValidIpv6(raw)) return 6;
+  return null;
+}
+
+export function isIpv4MappedIpv6(groups: number[]): boolean {
+  return (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  );
+}
+
+export function validateUnicastIp(
+  raw: string,
+  opts: { family?: 4 | 6; label?: string } = {},
+): string | null {
+  const label = opts.label ?? "IP address";
+  const s = raw.trim();
+  const v4 = parseIpv4(s);
+  if (v4) {
+    if (opts.family === 6) {
+      return `${label} must be an IPv6 address.`;
+    }
+    if (v4[0] === 127) {
+      return `${label} cannot be a loopback address (127.0.0.0/8).`;
+    }
+    if (v4[0] === 0 && v4[1] === 0 && v4[2] === 0 && v4[3] === 0) {
+      return `${label} cannot be the unspecified address 0.0.0.0.`;
+    }
+    if (v4[0] >= 224 && v4[0] <= 239) {
+      return `${label} cannot be a multicast address (224.0.0.0/4).`;
+    }
+    return null;
+  }
+  const v6 = expandIpv6(s);
+  if (v6) {
+    if (opts.family === 4) {
+      return `${label} must be an IPv4 address.`;
+    }
+    if (isIpv4MappedIpv6(v6)) {
+      return `${label} cannot be an IPv4-mapped IPv6 address (::ffff:0:0/96).`;
+    }
+    const isLoopback = v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1;
+    const isUnspecified = v6.every((g) => g === 0);
+    const isMulticast = (v6[0] & 0xff00) === 0xff00;
+    if (isLoopback) {
+      return `${label} cannot be the loopback address ::1.`;
+    }
+    if (isUnspecified) {
+      return `${label} cannot be the unspecified address ::.`;
+    }
+    if (isMulticast) {
+      return `${label} cannot be a multicast address (ff00::/8).`;
+    }
+    return null;
+  }
+  return `Enter a valid ${opts.family ? `IPv${opts.family}` : "IPv4 or IPv6"} ${label.toLowerCase()}.`;
+}
+
 export function validateCidr(
   raw: string,
   opts: {
     forbidLoopbackAndLinkLocal?: boolean;
     forbidUnspecified?: boolean;
+    forbidZeroPrefix?: boolean;
+    forbidMulticast?: boolean;
   } = {},
 ): string | null {
   const s = raw.trim();
@@ -89,8 +155,18 @@ export function validateCidr(
     if (prefix < 0 || prefix > 32) {
       return "IPv4 CIDR prefix length must be between 0 and 32.";
     }
+    if (opts.forbidZeroPrefix && prefix === 0) {
+      return "CIDR prefix length must be at least 1.";
+    }
     if (opts.forbidLoopbackAndLinkLocal && v4[0] === 127) {
       return "Loopback addresses (127.0.0.0/8) are not permitted.";
+    }
+    if (
+      (opts.forbidMulticast || opts.forbidLoopbackAndLinkLocal) &&
+      v4[0] >= 224 &&
+      v4[0] <= 239
+    ) {
+      return "Multicast addresses (224.0.0.0/4) are not permitted.";
     }
     if (
       opts.forbidUnspecified &&
@@ -109,14 +185,27 @@ export function validateCidr(
     if (prefix < 0 || prefix > 128) {
       return "IPv6 CIDR prefix length must be between 0 and 128.";
     }
+    if (opts.forbidZeroPrefix && prefix === 0) {
+      return "CIDR prefix length must be at least 1.";
+    }
+    if (opts.forbidLoopbackAndLinkLocal && isIpv4MappedIpv6(v6)) {
+      return "IPv4-mapped IPv6 addresses (::ffff:0:0/96) are not permitted.";
+    }
     const isLoopback = v6.slice(0, 7).every((g) => g === 0) && v6[7] === 1;
     const isLinkLocal = (v6[0] & 0xffc0) === 0xfe80;
     const isUnspecified = v6.every((g) => g === 0);
+    const isMulticast = (v6[0] & 0xff00) === 0xff00;
     if (opts.forbidLoopbackAndLinkLocal && isLoopback) {
       return "Loopback address ::1 is not permitted.";
     }
     if (opts.forbidLoopbackAndLinkLocal && isLinkLocal) {
       return "Link-local IPv6 addresses (fe80::/10) are managed by the kernel and not permitted.";
+    }
+    if (
+      (opts.forbidMulticast || opts.forbidLoopbackAndLinkLocal) &&
+      isMulticast
+    ) {
+      return "Multicast addresses (ff00::/8) are not permitted.";
     }
     if (opts.forbidUnspecified && isUnspecified) {
       return "Unspecified address :: is not permitted here.";
@@ -147,13 +236,16 @@ export function validateFirewallPort(
   if (!s) {
     return "Enter a port number (1–65535) or range (e.g. 8000:8100).";
   }
+  if (s.length > 11) {
+    return "Enter a numeric port (1–65535) or range (e.g. 8000:8100).";
+  }
   if (s.includes(":")) {
     if (protocol === "any") {
       return "Port ranges require selecting TCP or UDP.";
     }
-    const match = /^(\d+):(\d+)$/.exec(s);
+    const match = /^([1-9]\d*):([1-9]\d*)$/.exec(s);
     if (!match) {
-      return "Enter a valid port range using start:end (e.g. 8000:8100).";
+      return "Enter a valid port range using start:end without leading zeros (e.g. 8000:8100).";
     }
     const start = Number(match[1]);
     const end = Number(match[2]);
@@ -165,12 +257,27 @@ export function validateFirewallPort(
     }
     return null;
   }
-  if (!/^\d+$/.test(s)) {
-    return "Enter a numeric port (1–65535) or range (e.g. 8000:8100).";
+  if (!/^[1-9]\d*$/.test(s)) {
+    return "Enter a numeric port (1–65535) without leading zeros or a range (e.g. 8000:8100).";
   }
   const port = Number(s);
   if (port < 1 || port > 65535) {
     return "Port number must be between 1 and 65535.";
+  }
+  return null;
+}
+
+export function validateFirewallComment(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (s.length > 64) {
+    return "Rule comment must be at most 64 characters.";
+  }
+  if (s.startsWith("-")) {
+    return "Rule comment cannot start with '-'.";
+  }
+  if (!/^[A-Za-z0-9 ._\-:/()]+$/.test(s)) {
+    return "Rule comment may only contain ASCII letters, digits, spaces, and . _ - : / ( ).";
   }
   return null;
 }

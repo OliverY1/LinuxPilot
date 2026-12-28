@@ -1067,9 +1067,14 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
 
   /* ---------- Rendering ---------- */
 
+  const isNonAdminFileRestriction =
+    q.error instanceof ApiError &&
+    q.error.code === "administrative_access_required" &&
+    !auth.can_administer;
   if (
     q.error &&
     dir === ROOT &&
+    !isNonAdminFileRestriction &&
     (scope === "managed" ||
       (q.error instanceof ApiError && q.error.status === 403))
   ) {
@@ -1502,16 +1507,29 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
             <Loading />
           ) : q.error ? (
             <div className="fm-view-error">
-              {q.error instanceof ApiError &&
-              q.error.code === "administrative_access_required" &&
-              !auth.can_administer ? (
+              {isNonAdminFileRestriction ? (
                 <Notice>
-                  <strong>Administrator access required for Home folder</strong>
+                  <strong>
+                    Administrator access required for{" "}
+                    {scope === "home" ? "Home folder" : "File manager"}
+                  </strong>
                   <p>
-                    Browsing <code>Home ({auth.username})</code> requires server
-                    administrator access, and <code>{auth.username}</code> is
-                    not a member of the <code>sudo</code> group. You can still
-                    browse <strong>Managed files</strong>.
+                    {scope === "home" ? (
+                      <>
+                        Browsing <code>Home ({auth.username})</code> requires
+                        server administrator access, and{" "}
+                        <code>{auth.username}</code> is not a member of the{" "}
+                        <code>sudo</code> group. You can still browse{" "}
+                        <strong>Managed files</strong> if permitted.
+                      </>
+                    ) : (
+                      <>
+                        Browsing server files requires administrator access, and{" "}
+                        <code>{auth.username}</code> is not a member of the{" "}
+                        <code>sudo</code> group. Ask a server administrator to
+                        grant access if needed.
+                      </>
+                    )}
                   </p>
                 </Notice>
               ) : (

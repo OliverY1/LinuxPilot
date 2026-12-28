@@ -791,6 +791,13 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
         name: "Set up two-factor authentication",
       });
       await expect(setupDialog).toBeVisible();
+      await setupDialog
+        .getByLabel(`Linux password for ${admin.username}`)
+        .fill(admin.password);
+      await setupDialog
+        .getByRole("button", { name: "Continue to authenticator setup" })
+        .click();
+      await expect(setupDialog.locator("code").first()).toBeVisible();
       const secret = (
         await setupDialog.locator("code").first().innerText()
       ).trim();

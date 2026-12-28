@@ -67,6 +67,8 @@ export function Settings() {
     ),
     [backupError, setBackupError] = useState(""),
     [confirmRestore, setConfirmRestore] = useState(false),
+    [totpSetupOpen, setTotpSetupOpen] = useState(false),
+    [totpSetupPassword, setTotpSetupPassword] = useState(""),
     [totpSetup, setTotpSetup] = useState<TotpSetup | null>(null),
     [totpCode, setTotpCode] = useState(""),
     [totpError, setTotpError] = useState(""),
@@ -184,15 +186,19 @@ export function Settings() {
       setBusy(false);
     }
   }
-  async function startTotpSetup() {
+  async function startTotpSetup(e: FormEvent) {
+    e.preventDefault();
     setBusy(true);
     setTotpError("");
     setTotpCode("");
     try {
-      const res = await mutate<TotpSetup>("/auth/2fa/setup", {});
+      const res = await mutate<TotpSetup>("/auth/2fa/setup", {
+        password: totpSetupPassword,
+      });
+      setTotpSetupPassword("");
       setTotpSetup(res);
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (err) {
+      setTotpError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -205,6 +211,7 @@ export function Settings() {
       const res = await mutate<TotpConfirmResult>("/auth/2fa/confirm", {
         code: totpCode.trim(),
       });
+      setTotpSetupOpen(false);
       setTotpSetup(null);
       setTotpCode("");
       setRecoveryCodes(res.recovery_codes);
@@ -533,7 +540,13 @@ export function Settings() {
                 <Button
                   type="button"
                   disabled={busy}
-                  onClick={() => void startTotpSetup()}
+                  onClick={() => {
+                    setTotpError("");
+                    setTotpSetupPassword("");
+                    setTotpCode("");
+                    setTotpSetup(null);
+                    setTotpSetupOpen(true);
+                  }}
                 >
                   <KeyRound size={15} />
                   Set up two-factor authentication
@@ -610,64 +623,93 @@ export function Settings() {
         </Button>
       </Modal>
       <Modal
-        open={totpSetup !== null}
+        open={totpSetupOpen}
         onOpenChange={(v) => {
-          if (!v) setTotpSetup(null);
+          setTotpSetupOpen(v);
+          if (!v) {
+            setTotpSetup(null);
+            setTotpSetupPassword("");
+            setTotpError("");
+          }
         }}
         title="Set up two-factor authentication"
-        description="Scan the QR code in your authenticator app or enter the Base32 secret manually, then enter a 6-digit code to activate."
+        description={
+          totpSetup
+            ? "Scan the QR code in your authenticator app or enter the Base32 secret manually, then enter a 6-digit code to activate."
+            : "Verify your current Linux password before generating a two-factor secret."
+        }
       >
-        {totpSetup && qrMatrix && (
-          <form className="stack" onSubmit={(e) => void confirmTotpSetup(e)}>
+        {!totpSetup ? (
+          <form className="stack" onSubmit={(e) => void startTotpSetup(e)}>
             {totpError && <Notice kind="error">{totpError}</Notice>}
-            <div className="qr-box">
-              <svg
-                viewBox={`-4 -4 ${qrMatrix.length + 8} ${qrMatrix.length + 8}`}
-                role="img"
-                aria-label="Authenticator QR code"
-              >
-                <rect
-                  x={-4}
-                  y={-4}
-                  width={qrMatrix.length + 8}
-                  height={qrMatrix.length + 8}
-                  fill="#ffffff"
-                />
-                <path d={qrSvgPath(qrMatrix)} fill="#111111" />
-              </svg>
-            </div>
-            <div className="row-actions">
-              <code>{totpSetup.secret}</code>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  void copyText(totpSetup.secret, "Secret key copied.")
-                }
-              >
-                <Copy size={14} />
-                Copy secret
-              </Button>
-            </div>
             <label>
-              6-digit verification code
+              Linux password for {auth.username}
               <input
-                type="text"
+                type="password"
                 required
-                maxLength={10}
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                pattern="\s*[0-9]{3}[\s\-]?[0-9]{3}\s*"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="123456"
+                maxLength={256}
+                autoComplete="current-password"
+                value={totpSetupPassword}
+                onChange={(e) => setTotpSetupPassword(e.target.value)}
               />
             </label>
             <Button type="submit" disabled={busy}>
-              Verify and enable 2FA
+              Continue to authenticator setup
             </Button>
           </form>
+        ) : (
+          qrMatrix && (
+            <form className="stack" onSubmit={(e) => void confirmTotpSetup(e)}>
+              {totpError && <Notice kind="error">{totpError}</Notice>}
+              <div className="qr-box">
+                <svg
+                  viewBox={`-4 -4 ${qrMatrix.length + 8} ${qrMatrix.length + 8}`}
+                  role="img"
+                  aria-label="Authenticator QR code"
+                >
+                  <rect
+                    x={-4}
+                    y={-4}
+                    width={qrMatrix.length + 8}
+                    height={qrMatrix.length + 8}
+                    fill="#ffffff"
+                  />
+                  <path d={qrSvgPath(qrMatrix)} fill="#111111" />
+                </svg>
+              </div>
+              <div className="row-actions">
+                <code>{totpSetup.secret}</code>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void copyText(totpSetup.secret, "Secret key copied.")
+                  }
+                >
+                  <Copy size={14} />
+                  Copy secret
+                </Button>
+              </div>
+              <label>
+                6-digit verification code
+                <input
+                  type="text"
+                  required
+                  maxLength={10}
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  pattern="\s*[0-9]{3}[\s\-]?[0-9]{3}\s*"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="123456"
+                />
+              </label>
+              <Button type="submit" disabled={busy}>
+                Verify and enable 2FA
+              </Button>
+            </form>
+          )
         )}
       </Modal>
       <Modal

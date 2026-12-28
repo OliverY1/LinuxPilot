@@ -85,6 +85,13 @@ export function AuthPage({
               autoCorrect="off"
               spellCheck={false}
               autoFocus={!needsTotp}
+              onChange={() => {
+                if (needsTotp) {
+                  setNeedsTotp(false);
+                  setTotpPrompt("");
+                  setError("");
+                }
+              }}
             />
           </label>
           <label>

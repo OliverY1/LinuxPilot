@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import type {
   FirewallStatus,
   Metrics,
+  NetworkProfilesResponse,
+  NetworkStatus,
   PackageUpdates,
   Service,
   SshStatus,
@@ -43,6 +45,18 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
   const ssh = useQuery({
     queryKey: ["ssh"],
     queryFn: () => api<SshStatus>("/ssh"),
+    staleTime: 30000,
+    retry: false,
+  });
+  const network = useQuery({
+    queryKey: ["network"],
+    queryFn: () => api<NetworkStatus>("/network"),
+    staleTime: 30000,
+    retry: false,
+  });
+  const networkProfiles = useQuery({
+    queryKey: ["network-profiles"],
+    queryFn: () => api<NetworkProfilesResponse>("/network/profiles"),
     staleTime: 30000,
     retry: false,
   });
@@ -112,6 +126,24 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
           automatic rollback.{" "}
           <Link className="inline-link" to="/ssh">
             Open SSH
+          </Link>
+        </Notice>
+      )}
+      {network.data?.pending_rollback && (
+        <Notice kind="warning">
+          A runtime network change is awaiting confirmation before automatic
+          rollback.{" "}
+          <Link className="inline-link" to="/network">
+            Open Network
+          </Link>
+        </Notice>
+      )}
+      {networkProfiles.data?.pending_rollback && (
+        <Notice kind="warning">
+          A persistent network profile change is awaiting confirmation before
+          automatic rollback.{" "}
+          <Link className="inline-link" to="/network">
+            Open Network
           </Link>
         </Notice>
       )}

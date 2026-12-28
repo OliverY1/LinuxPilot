@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, unix::AsyncFd},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, unix::AsyncFd},
     net::UnixStream,
     process::Command,
 };
@@ -36,6 +36,32 @@ pub enum ClientFrame {
 
 pub fn clamp_window_size(cols: u16, rows: u16) -> (u16, u16) {
     (cols.clamp(20, 300), rows.clamp(5, 120))
+}
+
+async fn read_client_line_bounded<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = reader
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut buf)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "client frame exceeded maximum size",
+        ));
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8"))
 }
 
 pub fn parse_client_frame(line: &str) -> Option<ClientFrame> {
@@ -525,7 +551,7 @@ pub async fn serve(
 
     tracing::info!(user = %account.name, uid = account.uid, "terminal session started");
 
-    let mut lines = BufReader::new(read_half).lines();
+    let mut reader = BufReader::new(read_half);
     let idle_duration = Duration::from_secs(idle_seconds);
     let idle_sleep = tokio::time::sleep(idle_duration);
     tokio::pin!(idle_sleep);
@@ -547,7 +573,6 @@ pub async fn serve(
                 match read_res {
                     Ok(Ok(0)) => break,
                     Ok(Ok(n)) => {
-                        idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_duration);
                         let frame = json!({
                             "type": "output",
                             "data_b64": base64_encode(&read_buf[..n]),
@@ -576,7 +601,7 @@ pub async fn serve(
                     Err(_would_block) => continue,
                 }
             }
-            incoming = lines.next_line(), if write_queue.len() < MAX_PTY_WRITE_QUEUE => {
+            incoming = read_client_line_bounded(&mut reader, MAX_LINE_BYTES), if write_queue.len() < MAX_PTY_WRITE_QUEUE => {
                 match incoming {
                     Ok(Some(line)) => {
                         let Some(frame) = parse_client_frame(&line) else {
@@ -655,16 +680,23 @@ pub async fn serve(
                 libc::kill(-(pid as libc::pid_t), libc::SIGHUP);
             }
         }
-        let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
-        if let Some(pid) = child_pid {
-            // SAFETY: ensure no orphaned subprocesses remain in the session process group.
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+            Ok(Ok(st)) => {
+                exit_code = st.code().unwrap_or(exit_code);
             }
-        }
-        let _ = child.kill().await;
-        if let Ok(Ok(st)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
-            exit_code = st.code().unwrap_or(exit_code);
+            _ => {
+                if let Some(pid) = child.id() {
+                    // SAFETY: child has not been reaped yet, so its process group ID is still live.
+                    unsafe {
+                        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill().await;
+                if let Ok(Ok(st)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await
+                {
+                    exit_code = st.code().unwrap_or(exit_code);
+                }
+            }
         }
     }
 

@@ -26,6 +26,7 @@ fn refusal(response: HelperResponse) -> ApiError {
         codes::NOT_ADMINISTRATOR => (StatusCode::FORBIDDEN, "not_administrator"),
         codes::ADMIN_SESSION_INVALID => (StatusCode::FORBIDDEN, "admin_session_invalid"),
         codes::FILE_EXISTS => (StatusCode::CONFLICT, "file_exists"),
+        codes::DIRECTORY_NOT_EMPTY => (StatusCode::CONFLICT, "directory_not_empty"),
         codes::EDIT_CONFLICT => (StatusCode::CONFLICT, "edit_conflict"),
         codes::NOT_FOUND => (StatusCode::NOT_FOUND, "not_found"),
         codes::PERMISSION_DENIED => (StatusCode::FORBIDDEN, "permission_denied"),

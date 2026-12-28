@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeySquare, RefreshCw, RotateCcw, Save } from "lucide-react";
 import { api, mutate } from "../services/api";
@@ -110,21 +116,25 @@ export function Ssh() {
   const [confirming, setConfirming] = useState<SshConfigUpdate | null>(null);
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState("");
+  const lastManagedSig = useRef<string | null>(null);
 
+  const managedSig =
+    q.data === undefined ? null : JSON.stringify(q.data.managed ?? null);
   useEffect(() => {
+    if (managedSig === null || lastManagedSig.current === managedSig) return;
+    lastManagedSig.current = managedSig;
     const m = q.data?.managed;
-    if (!m) return;
-    setPort(m.port ? String(m.port) : "");
-    setPermitRoot(m.permit_root_login ?? "");
-    setPasswordAuth(toTri(m.password_authentication));
-    setPubkeyAuth(toTri(m.pubkey_authentication));
-    setDenyEmptyPw(m.permit_empty_passwords === false);
-    setMaxAuthTries(m.max_auth_tries ? String(m.max_auth_tries) : "");
-    setLoginGraceTime(m.login_grace_time ? String(m.login_grace_time) : "");
-    setX11Forwarding(toTri(m.x11_forwarding));
-    setAllowUsers(m.allow_users?.join(" ") ?? "");
-    setAllowGroups(m.allow_groups?.join(" ") ?? "");
-  }, [q.data?.managed]);
+    setPort(m?.port ? String(m.port) : "");
+    setPermitRoot(m?.permit_root_login ?? "");
+    setPasswordAuth(toTri(m?.password_authentication));
+    setPubkeyAuth(toTri(m?.pubkey_authentication));
+    setDenyEmptyPw(m?.permit_empty_passwords === false);
+    setMaxAuthTries(m?.max_auth_tries ? String(m.max_auth_tries) : "");
+    setLoginGraceTime(m?.login_grace_time ? String(m.login_grace_time) : "");
+    setX11Forwarding(toTri(m?.x11_forwarding));
+    setAllowUsers(m?.allow_users?.join(" ") ?? "");
+    setAllowGroups(m?.allow_groups?.join(" ") ?? "");
+  }, [q.data, managedSig]);
 
   const handleSettled = useCallback(
     (message: string) => {
@@ -150,7 +160,7 @@ export function Ssh() {
   function buildPayload(): SshConfigUpdate | null {
     setFormError("");
     const settings: SshConfigUpdate = {};
-    if (port.trim()) {
+    if (!status.socket_activated && port.trim()) {
       const n = Number(port.trim());
       if (!Number.isInteger(n) || n < 1 || n > 65535) {
         setFormError("Port must be an integer between 1 and 65535.");
@@ -199,6 +209,12 @@ export function Ssh() {
     e.preventDefault();
     const payload = buildPayload();
     if (!payload) return;
+    if (!status.managed_exists && Object.keys(payload).length === 0) {
+      setFormError(
+        "Set at least one SSH override before applying (no LinuxPilot drop-in exists yet).",
+      );
+      return;
+    }
     setModalError("");
     setConfirming(payload);
   }

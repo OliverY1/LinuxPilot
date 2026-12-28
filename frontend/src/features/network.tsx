@@ -35,9 +35,40 @@ import {
 import { Modal, useActions } from "../components/dialog";
 import { RollbackBanner } from "../components/rollback";
 import { Button } from "../components/ui/button";
-import { isValidIp, validateCidr } from "../lib/net";
+import { ipFamily, validateCidr, validateUnicastIp } from "../lib/net";
 
 const ROLLBACK_OPTIONS = [30, 60, 120, 180, 300] as const;
+
+const VIRTUAL_IFACE_PREFIXES = [
+  "veth",
+  "docker",
+  "br-",
+  "virbr",
+  "tailscale",
+  "wg",
+  "tun",
+  "tap",
+  "cni",
+  "flannel",
+  "podman",
+  "kube-",
+];
+
+function isVirtualInterface(name: string): boolean {
+  return VIRTUAL_IFACE_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+function isValidSearchDomain(domain: string): boolean {
+  if (!domain || domain.length > 253 || domain.startsWith("-")) return false;
+  return domain
+    .split(".")
+    .every(
+      (label) =>
+        label.length >= 1 &&
+        label.length <= 63 &&
+        /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label),
+    );
+}
 
 function backendLabel(backend?: string): string {
   switch (backend) {
@@ -200,7 +231,9 @@ export function Network() {
 
   const selectableProfileIfaces = Array.from(
     new Set([
-      ...editableIfaces.map((i) => i.ifname),
+      ...editableIfaces
+        .map((i) => i.ifname)
+        .filter((name) => !isVirtualInterface(name)),
       ...managedProfiles.map((p) => p.interface),
       ...(profileIface ? [profileIface] : []),
     ]),
@@ -208,7 +241,10 @@ export function Network() {
 
   function openAuthorProfile(existing?: ManagedNetworkProfile) {
     const defaultIface =
-      existing?.interface ?? editableIfaces[0]?.ifname ?? "eth0";
+      existing?.interface ??
+      editableIfaces.find((i) => !isVirtualInterface(i.ifname))?.ifname ??
+      editableIfaces[0]?.ifname ??
+      "eth0";
     const spec = existing?.spec;
     setProfileIface(defaultIface);
     setProfileDhcp4(spec?.dhcp4 ?? false);
@@ -238,6 +274,18 @@ export function Network() {
       );
       return null;
     }
+    for (const addr of addresses) {
+      const addrErr = validateCidr(addr, {
+        forbidLoopbackAndLinkLocal: true,
+        forbidUnspecified: true,
+        forbidZeroPrefix: true,
+        forbidMulticast: true,
+      });
+      if (addrErr) {
+        setProfileError(`Invalid static address '${addr}': ${addrErr}`);
+        return null;
+      }
+    }
     let mtu: number | null = null;
     const rawMtu = profileMtu.trim();
     if (rawMtu) {
@@ -249,7 +297,48 @@ export function Network() {
       mtu = parsed;
     }
     const gw4 = profileGateway4.trim();
+    if (gw4) {
+      if (profileDhcp4) {
+        setProfileError(
+          "Do not set a static IPv4 gateway when DHCPv4 is enabled.",
+        );
+        return null;
+      }
+      const err = validateUnicastIp(gw4, { family: 4, label: "IPv4 gateway" });
+      if (err) {
+        setProfileError(err);
+        return null;
+      }
+    }
     const gw6 = profileGateway6.trim();
+    if (gw6) {
+      if (profileDhcp6) {
+        setProfileError(
+          "Do not set a static IPv6 gateway when DHCPv6 is enabled.",
+        );
+        return null;
+      }
+      const err = validateUnicastIp(gw6, { family: 6, label: "IPv6 gateway" });
+      if (err) {
+        setProfileError(err);
+        return null;
+      }
+    }
+    const nameservers = splitTokens(profileNameservers);
+    for (const ns of nameservers) {
+      const err = validateUnicastIp(ns, { label: "Nameserver" });
+      if (err) {
+        setProfileError(`Invalid nameserver '${ns}': ${err}`);
+        return null;
+      }
+    }
+    const searchDomains = splitTokens(profileSearchDomains);
+    for (const domain of searchDomains) {
+      if (!isValidSearchDomain(domain)) {
+        setProfileError(`Invalid search domain '${domain}'.`);
+        return null;
+      }
+    }
     return {
       interface: iface,
       dhcp4: profileDhcp4,
@@ -257,8 +346,8 @@ export function Network() {
       addresses,
       gateway4: gw4 || null,
       gateway6: gw6 || null,
-      nameservers: splitTokens(profileNameservers),
-      search_domains: splitTokens(profileSearchDomains),
+      nameservers,
+      search_domains: searchDomains,
       mtu,
     };
   }
@@ -384,6 +473,8 @@ export function Network() {
     const cidrErr = validateCidr(cidr, {
       forbidLoopbackAndLinkLocal: true,
       forbidUnspecified: true,
+      forbidZeroPrefix: true,
+      forbidMulticast: true,
     });
     if (cidrErr) {
       setCidrError(cidrErr);
@@ -439,17 +530,31 @@ export function Network() {
     if (destination !== "default") {
       const dstErr = validateCidr(destination, {
         forbidLoopbackAndLinkLocal: true,
+        forbidUnspecified: true,
+        forbidMulticast: true,
       });
       if (dstErr) {
         setRouteError(dstErr);
         return;
       }
     }
-    if (gateway && !isValidIp(gateway)) {
-      setRouteError(
-        "Enter a valid IPv4 or IPv6 gateway address (e.g. 192.168.1.1).",
-      );
-      return;
+    if (gateway) {
+      const gwErr = validateUnicastIp(gateway, { label: "Gateway" });
+      if (gwErr) {
+        setRouteError(gwErr);
+        return;
+      }
+      if (destination !== "default") {
+        const dstIp = destination.slice(0, destination.indexOf("/"));
+        const dstFam = ipFamily(dstIp);
+        const gwFam = ipFamily(gateway);
+        if (dstFam && gwFam && dstFam !== gwFam) {
+          setRouteError(
+            "Route destination and gateway must use the same IP family (IPv4 or IPv6).",
+          );
+          return;
+        }
+      }
     }
     if (!iface) {
       setRouteError("Select a non-loopback network interface.");

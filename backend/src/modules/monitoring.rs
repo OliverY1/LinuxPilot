@@ -32,11 +32,12 @@ impl Metrics {
     /// network throughput into a single `"total"` entry so `/metrics/history`
     /// keeps full schema compatibility at ~10x smaller storage per row.
     pub fn compact_for_history(&self) -> Self {
-        let rx: f64 = self.networks.iter().map(|n| n.received_per_second).sum();
-        let tx: f64 = self.networks.iter().map(|n| n.transmitted_per_second).sum();
-        let rx_total: u64 = self.networks.iter().map(|n| n.received_total).sum();
-        let tx_total: u64 = self.networks.iter().map(|n| n.transmitted_total).sum();
-        let networks = if self.networks.is_empty() {
+        let non_loopback: Vec<&Network> = self.networks.iter().filter(|n| n.name != "lo").collect();
+        let rx: f64 = non_loopback.iter().map(|n| n.received_per_second).sum();
+        let tx: f64 = non_loopback.iter().map(|n| n.transmitted_per_second).sum();
+        let rx_total: u64 = non_loopback.iter().map(|n| n.received_total).sum();
+        let tx_total: u64 = non_loopback.iter().map(|n| n.transmitted_total).sum();
+        let networks = if non_loopback.is_empty() {
             Vec::new()
         } else {
             vec![Network {
@@ -123,12 +124,15 @@ fn passwd_uid_map() -> HashMap<u32, String> {
 fn filter_disks(mut disks: Vec<Disk>) -> Vec<Disk> {
     disks.retain(|d| {
         d.total > 0
-            && d.filesystem != "overlay"
+            && !matches!(
+                d.filesystem.as_str(),
+                "overlay" | "tmpfs" | "devtmpfs" | "squashfs"
+            )
             && !d.mount.starts_with("/var/lib/docker/")
             && !d.mount.starts_with("/snap/")
             && !matches!(
                 d.mount.as_str(),
-                "/tmp" | "/var/tmp" | "/var/lib/linuxpilot" | "/srv/linuxpilot/files"
+                "/var/lib/linuxpilot" | "/srv/linuxpilot/files"
             )
     });
     // Sort shorter mount paths first so `/` wins over bind mounts of the same block device.
@@ -347,6 +351,8 @@ mod tests {
         let kept = filter_disks(vec![
             disk("/dev/sda2", "/srv/linuxpilot/files", "ext4", 100_000),
             disk("/dev/sda2", "/tmp", "ext4", 100_000),
+            disk("tmpfs", "/var/tmp", "tmpfs", 100_000),
+            disk("/dev/sdc1", "/tmp/dedicated", "ext4", 200_000),
             disk("/dev/sda2", "/var/lib/linuxpilot", "ext4", 100_000),
             disk("/dev/sda2", "/custom/bind", "ext4", 100_000),
             disk("/dev/sda2", "/", "ext4", 100_000),
@@ -363,7 +369,10 @@ mod tests {
             disk("/dev/sdb1", "/home", "btrfs", 200_000),
         ]);
         let mounts: Vec<&str> = kept.iter().map(|d| d.mount.as_str()).collect();
-        assert_eq!(mounts, vec!["/", "/data", "/home", "/boot/efi"]);
+        assert_eq!(
+            mounts,
+            vec!["/", "/data", "/home", "/boot/efi", "/tmp/dedicated"]
+        );
     }
 
     #[test]
@@ -401,6 +410,14 @@ mod tests {
                     mac: "02:42:ac:11:00:01".into(),
                     received_total: 500,
                     transmitted_total: 600,
+                },
+                super::Network {
+                    name: "lo".into(),
+                    received_per_second: 9999.0,
+                    transmitted_per_second: 9999.0,
+                    mac: "00:00:00:00:00:00".into(),
+                    received_total: 999_999,
+                    transmitted_total: 999_999,
                 },
             ],
             temperatures: vec![super::Temperature {

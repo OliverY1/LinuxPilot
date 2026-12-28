@@ -176,12 +176,13 @@ fn parse_fstab_fallback(content: &str) -> Vec<Value> {
             if p.len() < 4 {
                 return None;
             }
-            let target = p[1].replace("\\040", " ");
+            let source = linuxpilot_shared::unescape_fstab_field(p[0]);
+            let target = linuxpilot_shared::unescape_fstab_field(p[1]);
             let fstype = p[2];
             let protected =
                 fstype == "swap" || linuxpilot_shared::is_protected_mount_target(&target);
             Some(json!({
-                "source": p[0].replace("\\040", " "),
+                "source": source,
                 "target": target,
                 "fstype": fstype,
                 "options": p[3],
@@ -221,29 +222,37 @@ fn parse_mounts_fallback(content: &str) -> Vec<Value> {
         "fuse.gvfsd-fuse",
         "squashfs",
     ];
-    let mut seen = std::collections::HashSet::new();
-    content
-        .lines()
-        .filter_map(|line| {
-            let p: Vec<&str> = line.split_whitespace().collect();
-            if p.len() < 4 || VIRTUAL_FS.contains(&p[2]) {
-                return None;
-            }
-            let target = p[1].replace("\\040", " ");
-            if target.starts_with("/snap/") || !seen.insert(target.clone()) {
-                return None;
-            }
-            let read_only = p[3].split(',').any(|o| o == "ro");
-            Some(json!({
-                "source": p[0].replace("\\040", " "),
-                "target": target,
-                "fstype": p[2],
-                "options": p[3],
-                "read_only": read_only,
-                "protected": linuxpilot_shared::is_protected_mount_target(&target),
-            }))
-        })
-        .collect()
+    let mut rows = Vec::new();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in content.lines() {
+        let p: Vec<&str> = line.split_whitespace().collect();
+        if p.len() < 4 || VIRTUAL_FS.contains(&p[2]) {
+            continue;
+        }
+        let source = linuxpilot_shared::unescape_fstab_field(p[0]);
+        let target = linuxpilot_shared::unescape_fstab_field(p[1]);
+        if target.starts_with("/snap/") {
+            continue;
+        }
+        let read_only = p[3].split(',').any(|o| o == "ro");
+        let row = json!({
+            "source": source,
+            "target": target,
+            "fstype": p[2],
+            "options": p[3],
+            "read_only": read_only,
+            "protected": linuxpilot_shared::is_protected_mount_target(&target),
+        });
+        // Linux appends newer stacked mounts at the end of `/proc/mounts`,
+        // so keep the topmost active mount for a given mountpoint.
+        if let Some(&idx) = seen.get(&target) {
+            rows[idx] = row;
+        } else {
+            seen.insert(target, rows.len());
+            rows.push(row);
+        }
+    }
+    rows
 }
 fn parse_swaps_fallback(content: &str) -> Vec<Value> {
     content
@@ -441,7 +450,11 @@ pub fn parse_apt_sim_removals(data: &str) -> Vec<Value> {
         })
         .collect()
 }
-pub async fn package_preview(action: &str, packages: &[String]) -> ApiResult<Value> {
+pub async fn package_preview(
+    action: &str,
+    packages: &[String],
+    extra_protected: &[String],
+) -> ApiResult<Value> {
     let mut args = vec![
         "-s".to_string(),
         "-q".to_string(),
@@ -495,7 +508,7 @@ pub async fn package_preview(action: &str, packages: &[String]) -> ApiResult<Val
         .filter_map(|r| r["name"].as_str())
         .filter(|name| {
             let base = name.split(':').next().unwrap_or(name);
-            PROTECTED_PACKAGES.contains(&base)
+            PROTECTED_PACKAGES.contains(&base) || extra_protected.iter().any(|p| p == base)
         })
         .collect();
     let security_count = install_or_upgrade
@@ -1829,5 +1842,23 @@ Signed-By:
             src["signed_by"],
             "/usr/share/keyrings/debian-archive-keyring.gpg"
         );
+    }
+
+    #[test]
+    fn fallback_fstab_and_mounts_unescape_and_keep_top_stacked_mount() {
+        let fstab = "UUID=abc /mnt/a\\040b\\011c\\134d ext4 defaults 0 2\n";
+        let fstab_rows = parse_fstab_fallback(fstab);
+        assert_eq!(fstab_rows.len(), 1);
+        assert_eq!(fstab_rows[0]["target"], "/mnt/a b\tc\\d");
+
+        let mounts = "\
+/dev/sdb1 /mnt/a\\040b\\134c ext4 rw 0 0
+/dev/sdc1 /mnt/a\\040b\\134c xfs ro 0 0
+";
+        let mount_rows = parse_mounts_fallback(mounts);
+        assert_eq!(mount_rows.len(), 1);
+        assert_eq!(mount_rows[0]["target"], "/mnt/a b\\c");
+        assert_eq!(mount_rows[0]["source"], "/dev/sdc1");
+        assert_eq!(mount_rows[0]["read_only"], true);
     }
 }

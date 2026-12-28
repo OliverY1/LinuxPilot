@@ -441,16 +441,49 @@ pub async fn upsert(job: &ScheduledJobSpec, policy: &Policy) -> anyhow::Result<O
     let base = job.unit_base();
     let svc_path = Path::new(UNIT_DIR).join(format!("{base}.service"));
     let tmr_path = Path::new(UNIT_DIR).join(format!("{base}.timer"));
+    let prev_svc = std::fs::read_to_string(&svc_path).ok();
+    let prev_tmr = std::fs::read_to_string(&tmr_path).ok();
+
+    let restore_units = || {
+        match &prev_svc {
+            Some(old) => {
+                let _ = rollback::write_atomic(&svc_path, old, 0o644);
+            }
+            None => {
+                let _ = std::fs::remove_file(&svc_path);
+            }
+        }
+        match &prev_tmr {
+            Some(old) => {
+                let _ = rollback::write_atomic(&tmr_path, old, 0o644);
+            }
+            None => {
+                let _ = std::fs::remove_file(&tmr_path);
+            }
+        }
+    };
+
     rollback::write_atomic(&svc_path, &service_content, 0o644)?;
-    rollback::write_atomic(&tmr_path, &timer_content, 0o644)?;
+    if let Err(e) = rollback::write_atomic(&tmr_path, &timer_content, 0o644) {
+        restore_units();
+        return Err(e);
+    }
 
     let (ok, _out, err) = run_cmd(SYSTEMCTL, &["daemon-reload"]).await?;
-    anyhow::ensure!(ok, "systemctl daemon-reload failed: {}", err.trim());
+    if !ok {
+        restore_units();
+        let _ = run_cmd(SYSTEMCTL, &["daemon-reload"]).await;
+        anyhow::bail!("systemctl daemon-reload failed: {}", err.trim());
+    }
 
     let timer_unit = format!("{base}.timer");
     if job.enabled {
         let (ok, _out, err) = run_cmd(SYSTEMCTL, &["enable", "--now", "--", &timer_unit]).await?;
-        anyhow::ensure!(ok, "Failed to enable {timer_unit}: {}", err.trim());
+        if !ok {
+            restore_units();
+            let _ = run_cmd(SYSTEMCTL, &["daemon-reload"]).await;
+            anyhow::bail!("Failed to enable {timer_unit}: {}", err.trim());
+        }
     } else {
         let _ = run_cmd(SYSTEMCTL, &["disable", "--now", "--", &timer_unit]).await;
     }

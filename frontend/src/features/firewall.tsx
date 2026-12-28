@@ -30,22 +30,67 @@ import {
 import { Modal, useActions } from "../components/dialog";
 import { RollbackBanner } from "../components/rollback";
 import { Button } from "../components/ui/button";
-import { validateFirewallPort, validateIpOrCidr } from "../lib/net";
+import {
+  validateFirewallComment,
+  validateFirewallPort,
+  validateIpOrCidr,
+} from "../lib/net";
 
 const ROLLBACK_OPTIONS = [30, 60, 120, 180, 300] as const;
 
+function isStagedSshInboundAllow(line: string): boolean {
+  // Strip any trailing UFW comment clause before inspecting tokens.
+  const withoutComment = line.replace(/\bcomment\b.*$/i, "").trim();
+  const tokens = withoutComment.toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return false;
+  let idx = tokens[0] === "ufw" ? 1 : 0;
+  const action = tokens[idx];
+  if (action !== "allow" && action !== "limit") return false;
+  idx += 1;
+  // Reject explicit outgoing rules, interface-scoped rules, or restricted sources.
+  if (tokens[idx] === "out") return false;
+  if (tokens[idx] === "in") idx += 1;
+  if (tokens.includes("on") || tokens.includes("out")) return false;
+  const fromIdx = tokens.indexOf("from", idx);
+  if (fromIdx !== -1) {
+    const src = tokens[fromIdx + 1] ?? "";
+    if (src !== "any" && src !== "0.0.0.0/0") return false;
+  }
+  // Check remaining tokens for SSH port 22, 22/tcp, ssh, or OpenSSH profile (never UDP-only).
+  const rest = tokens.slice(idx);
+  for (let i = 0; i < rest.length; i += 1) {
+    if (rest[i] === "proto") {
+      const proto = rest[i + 1] ?? "";
+      if (proto !== "tcp" && proto !== "any") {
+        return false;
+      }
+    }
+  }
+  for (let i = 0; i < rest.length; i += 1) {
+    const t = rest[i];
+    if (t === "22" || t === "22/tcp" || t === "ssh" || t === "openssh") {
+      return true;
+    }
+    if (t === "port" && (rest[i + 1] === "22" || rest[i + 1] === "ssh")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasSshRule(status: FirewallStatus): boolean {
-  const activeMatch = (status.rules ?? []).some(
-    (r) =>
-      (r.action === "allow" || r.action === "limit") &&
-      r.direction === "in" &&
-      /(^|\b)22(\/tcp)?(\b|$)|\bssh\b/i.test(r.to),
-  );
-  const stagedMatch = (status.added_rules ?? []).some(
-    (line) =>
-      /\b(allow|limit)\b/i.test(line) &&
-      /(^|\s)22(\/tcp)?(\s|$)|\bssh\b/i.test(line),
-  );
+  const activeMatch = (status.rules ?? []).some((r) => {
+    if ((r.action !== "allow" && r.action !== "limit") || r.direction !== "in")
+      return false;
+    if (r.v6 || /\(v6\)/i.test(r.to)) return false;
+    const to = r.to.trim();
+    if (/\bon\s+\S+/i.test(to)) return false;
+    const portOk = /^22(\/tcp)?(\s|$)|^ssh(\s|$)|^openssh(\s|$)/i.test(to);
+    const from = (r.from ?? "").trim();
+    const fromOk = !from || /^(anywhere|0\.0\.0\.0\/0)(\s|$)/i.test(from);
+    return portOk && fromOk;
+  });
+  const stagedMatch = (status.added_rules ?? []).some(isStagedSshInboundAllow);
   return activeMatch || stagedMatch;
 }
 
@@ -136,10 +181,13 @@ export function Firewall() {
         },
         confirmed: true,
       });
+      const appliedAction = confirming.change.action;
       setConfirming(null);
-      setPort("");
-      setFrom("");
-      setComment("");
+      if (appliedAction === "add_rule") {
+        setPort("");
+        setFrom("");
+        setComment("");
+      }
       notify(
         `Firewall change applied. Confirm within ${rollbackSeconds}s to keep it.`,
       );
@@ -169,6 +217,13 @@ export function Firewall() {
       }
     }
     const trimmedComment = comment.trim();
+    if (trimmedComment) {
+      const commentErr = validateFirewallComment(trimmedComment);
+      if (commentErr) {
+        setFormError(commentErr);
+        return;
+      }
+    }
     const change: FirewallChange = {
       action: "add_rule",
       rule_action: ruleAction,

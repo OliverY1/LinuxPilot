@@ -274,6 +274,7 @@ async fn dispatch(policy: &Policy, state: &State, request: HelperRequest) -> Hel
             "storage_management": policy.storage_management,
             "terminal_enabled": policy.terminal_enabled,
             "terminal_idle_seconds": policy.terminal_idle_seconds,
+            "protected_packages": policy.protected_packages,
         }))),
         HelperRequest::Revoke { token } => {
             state.sessions.lock_unpoisoned().revoke(&token);
@@ -493,6 +494,19 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if args.get(1).map(String::as_str) == Some("--check-policy") {
+        if matches!(args.get(2).map(String::as_str), Some("--help" | "-h")) {
+            print_helper_usage();
+            return Ok(());
+        }
+        anyhow::ensure!(
+            args.len() <= 3,
+            "Usage: linuxpilot-helper --check-policy [FILE]"
+        );
+        if let Some(arg) = args.get(2)
+            && arg.starts_with('-')
+        {
+            anyhow::bail!("Unknown flag '{arg}'. Usage: linuxpilot-helper --check-policy [FILE]");
+        }
         let policy_path = args
             .get(2)
             .cloned()
@@ -520,6 +534,17 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(result) = userfs::worker(&args) {
         return result;
+    }
+    if args.get(1).map(String::as_str) != Some("--rollback") {
+        if let Some(arg) = args.get(1)
+            && arg.starts_with('-')
+        {
+            anyhow::bail!("Unknown option '{arg}'. Run `linuxpilot-helper --help` for usage.");
+        }
+        anyhow::ensure!(
+            args.len() <= 2,
+            "Unexpected extra arguments. Run `linuxpilot-helper --help` for usage."
+        );
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

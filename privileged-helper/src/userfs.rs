@@ -60,11 +60,11 @@ fn map_io_error(err: std::io::Error) -> HelperResponse {
             "A file or folder already exists at this path",
         ),
         std::io::ErrorKind::DirectoryNotEmpty => err_resp(
-            codes::OPERATION_REJECTED,
+            codes::DIRECTORY_NOT_EMPTY,
             "Directory is not empty; remove its contents first",
         ),
         _ if err.raw_os_error() == Some(libc::ENOTEMPTY) => err_resp(
-            codes::OPERATION_REJECTED,
+            codes::DIRECTORY_NOT_EMPTY,
             "Directory is not empty; remove its contents first",
         ),
         _ => err_resp(
@@ -85,6 +85,119 @@ fn validate_rel(path: &str) -> Result<(), HelperResponse> {
             codes::BAD_REQUEST,
             "Use a relative path within your home directory",
         ));
+    }
+    Ok(())
+}
+
+fn normalize_rel(path: &str) -> Result<String, HelperResponse> {
+    validate_rel(path)?;
+    let parts: Vec<String> = Path::new(path)
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::CurDir => None,
+            _ => None,
+        })
+        .collect();
+    Ok(parts.join("/"))
+}
+
+fn rename_noreplace_dir(
+    from_parent: &cap_std::fs::Dir,
+    from_name: &OsStr,
+    to_parent: &cap_std::fs::Dir,
+    to_name: &OsStr,
+) -> Result<(), HelperResponse> {
+    use std::ffi::CString;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let from_c = CString::new(from_name.as_bytes())
+        .map_err(|_| err_resp(codes::BAD_REQUEST, "Invalid path"))?;
+    let to_c = CString::new(to_name.as_bytes())
+        .map_err(|_| err_resp(codes::BAD_REQUEST, "Invalid path"))?;
+    let from_fd = from_parent.as_fd().as_raw_fd();
+    let to_fd = to_parent.as_fd().as_raw_fd();
+    // SAFETY: Both descriptors are valid open directory FDs and names are NUL-terminated.
+    let rc = unsafe {
+        libc::renameat2(
+            from_fd,
+            from_c.as_ptr(),
+            to_fd,
+            to_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EEXIST) => {
+                return Err(err_resp(codes::FILE_EXISTS, "Destination already exists"));
+            }
+            Some(libc::ENOSYS | libc::EINVAL) => {
+                if to_parent.symlink_metadata(to_name).is_ok() {
+                    return Err(err_resp(codes::FILE_EXISTS, "Destination already exists"));
+                }
+                from_parent
+                    .rename(from_name, to_parent, to_name)
+                    .map_err(map_io_error)?;
+            }
+            _ => return Err(map_io_error(err)),
+        }
+    }
+    // SAFETY: Both descriptors are valid open directory FDs.
+    unsafe {
+        let _ = libc::fsync(to_fd);
+        if from_fd != to_fd {
+            let _ = libc::fsync(from_fd);
+        }
+    }
+    Ok(())
+}
+
+fn rename_noreplace_root(from_path: &Path, to_path: &Path) -> Result<(), HelperResponse> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from_c = CString::new(from_path.as_os_str().as_bytes())
+        .map_err(|_| err_resp(codes::BAD_REQUEST, "Invalid path"))?;
+    let to_c = CString::new(to_path.as_os_str().as_bytes())
+        .map_err(|_| err_resp(codes::BAD_REQUEST, "Invalid path"))?;
+    // SAFETY: Both paths are valid NUL-terminated C strings.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EEXIST) => {
+                return Err(err_resp(codes::FILE_EXISTS, "Destination already exists"));
+            }
+            Some(libc::ENOSYS | libc::EINVAL) => {
+                if std::fs::symlink_metadata(to_path).is_ok() {
+                    return Err(err_resp(codes::FILE_EXISTS, "Destination already exists"));
+                }
+                std::fs::rename(from_path, to_path).map_err(map_io_error)?;
+            }
+            _ => return Err(map_io_error(err)),
+        }
+    }
+    if let Some(parent) = to_path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    if let (Some(from_parent), Some(to_parent)) = (from_path.parent(), to_path.parent())
+        && from_parent != to_parent
+        && let Ok(dir) = std::fs::File::open(from_parent)
+    {
+        let _ = dir.sync_all();
     }
     Ok(())
 }
@@ -179,6 +292,13 @@ fn atomic_write_bytes(
         file.set_permissions(cap_std::fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
         parent.rename(&temp, parent, name)?;
+        {
+            use std::os::fd::{AsFd, AsRawFd};
+            // SAFETY: `parent` is a valid open directory file descriptor.
+            unsafe {
+                let _ = libc::fsync(parent.as_fd().as_raw_fd());
+            }
+        }
         Ok(())
     })();
     if let Err(err) = res {
@@ -281,7 +401,7 @@ pub fn run_action_in_dir(
                 );
             }
             if let Some(expected) = expected_sha256 {
-                let current = match open_regular_bytes(&parent, name, MAX_TEXT_BYTES, false) {
+                let current = match open_regular_bytes(&parent, name, MAX_TEXT_BYTES, true) {
                     Ok(v) => v,
                     Err(_) => {
                         return err_resp(
@@ -312,43 +432,56 @@ pub fn run_action_in_dir(
             ok_resp(json!({"ok": true}))
         }
         UserFsAction::Rename { from, to } => {
-            if from == to {
+            let norm_from = match normalize_rel(&from) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let norm_to = match normalize_rel(&to) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            if norm_from == norm_to {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Source and destination paths must be distinct",
                 );
             }
-            let (from_parent, from_name) = match split_parent_and_name(root, &from) {
+            let (from_parent, from_name) = match split_parent_and_name(root, &norm_from) {
                 Ok(v) => v,
                 Err(e) => return e,
             };
-            let (to_parent, to_name) = match split_parent_and_name(root, &to) {
+            let (to_parent, to_name) = match split_parent_and_name(root, &norm_to) {
                 Ok(v) => v,
                 Err(e) => return e,
             };
             if let Err(e) = from_parent.symlink_metadata(from_name) {
                 return map_io_error(e);
             }
-            if to_parent.symlink_metadata(to_name).is_ok() {
-                return err_resp(codes::FILE_EXISTS, "Destination already exists");
-            }
-            if let Err(e) = from_parent.rename(from_name, &to_parent, to_name) {
-                return map_io_error(e);
+            if let Err(e) = rename_noreplace_dir(&from_parent, from_name, &to_parent, to_name) {
+                return e;
             }
             ok_resp(json!({"ok": true}))
         }
         UserFsAction::Copy { from, to } => {
-            if from == to {
+            let norm_from = match normalize_rel(&from) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let norm_to = match normalize_rel(&to) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            if norm_from == norm_to {
                 return err_resp(
                     codes::BAD_REQUEST,
                     "Source and destination paths must be distinct",
                 );
             }
-            let (from_parent, from_name) = match split_parent_and_name(root, &from) {
+            let (from_parent, from_name) = match split_parent_and_name(root, &norm_from) {
                 Ok(v) => v,
                 Err(e) => return e,
             };
-            let (to_parent, to_name) = match split_parent_and_name(root, &to) {
+            let (to_parent, to_name) = match split_parent_and_name(root, &norm_to) {
                 Ok(v) => v,
                 Err(e) => return e,
             };
@@ -795,6 +928,9 @@ fn atomic_write_root_bytes(target: &Path, data: &[u8]) -> Result<(), HelperRespo
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
         std::fs::rename(&temp, target)?;
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
         Ok(())
     })();
     if let Err(err) = res {
@@ -902,7 +1038,7 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
                 );
             }
             if let Some(expected) = expected_sha256 {
-                let current = match open_root_regular_bytes(&target, MAX_TEXT_BYTES, false) {
+                let current = match open_root_regular_bytes(&target, MAX_TEXT_BYTES, true) {
                     Ok(v) => v,
                     Err(_) => {
                         return err_resp(
@@ -959,12 +1095,6 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
             ok_resp(json!({"ok": true}))
         }
         UserFsAction::Rename { from, to } => {
-            if from == to {
-                return err_resp(
-                    codes::BAD_REQUEST,
-                    "Source and destination paths must be distinct",
-                );
-            }
             let (from_path, from_parts) = match resolve_root_path(base, &from) {
                 Ok(v) => v,
                 Err(e) => return e,
@@ -973,6 +1103,12 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
                 Ok(v) => v,
                 Err(e) => return e,
             };
+            if from_parts == to_parts {
+                return err_resp(
+                    codes::BAD_REQUEST,
+                    "Source and destination paths must be distinct",
+                );
+            }
             if is_protected_top_level(&from_parts) {
                 return err_resp(
                     codes::OPERATION_REJECTED,
@@ -991,21 +1127,12 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
             if let Err(e) = std::fs::symlink_metadata(&from_path) {
                 return map_io_error(e);
             }
-            if std::fs::symlink_metadata(&to_path).is_ok() {
-                return err_resp(codes::FILE_EXISTS, "Destination already exists");
-            }
-            if let Err(e) = std::fs::rename(&from_path, &to_path) {
-                return map_io_error(e);
+            if let Err(e) = rename_noreplace_root(&from_path, &to_path) {
+                return e;
             }
             ok_resp(json!({"ok": true}))
         }
         UserFsAction::Copy { from, to } => {
-            if from == to {
-                return err_resp(
-                    codes::BAD_REQUEST,
-                    "Source and destination paths must be distinct",
-                );
-            }
             let (from_path, from_parts) = match resolve_root_path(base, &from) {
                 Ok(v) => v,
                 Err(e) => return e,
@@ -1014,6 +1141,12 @@ pub fn run_root_action_in_base(base: &Path, action: UserFsAction) -> HelperRespo
                 Ok(v) => v,
                 Err(e) => return e,
             };
+            if from_parts == to_parts {
+                return err_resp(
+                    codes::BAD_REQUEST,
+                    "Source and destination paths must be distinct",
+                );
+            }
             if from_parts.is_empty() || to_parts.is_empty() {
                 return err_resp(
                     codes::BAD_REQUEST,
@@ -1348,5 +1481,91 @@ mod tests {
             },
         );
         assert!(!virt_write.ok && virt_write.code == codes::BAD_REQUEST);
+
+        // Normalized self-rename / self-copy and existing-target rename are refused.
+        let same_ren = run_root_action_in_base(
+            base,
+            UserFsAction::Rename {
+                from: "./etc/real.conf".into(),
+                to: "etc/real.conf".into(),
+            },
+        );
+        assert!(!same_ren.ok && same_ren.code == codes::BAD_REQUEST);
+        let same_copy = run_root_action_in_base(
+            base,
+            UserFsAction::Copy {
+                from: "./etc/real.conf".into(),
+                to: "etc/real.conf".into(),
+            },
+        );
+        assert!(!same_copy.ok && same_copy.code == codes::BAD_REQUEST);
+        std::fs::write(base.join("etc/other.conf"), "other").unwrap();
+        let clobber_ren = run_root_action_in_base(
+            base,
+            UserFsAction::Rename {
+                from: "etc/real.conf".into(),
+                to: "etc/other.conf".into(),
+            },
+        );
+        assert!(!clobber_ren.ok && clobber_ren.code == codes::FILE_EXISTS);
+
+        // Write with expected_sha256 on a symlink fails with EDIT_CONFLICT without following symlink.
+        let expected = sha256_hex(b"keep");
+        let sym_hash_write = run_root_action_in_base(
+            base,
+            UserFsAction::Write {
+                path: "etc/link.conf".into(),
+                content: "updated".into(),
+                expected_sha256: Some(expected),
+                create_only: false,
+            },
+        );
+        assert!(!sym_hash_write.ok && sym_hash_write.code == codes::EDIT_CONFLICT);
+    }
+
+    #[test]
+    fn home_rename_and_write_enforce_normalization_noreplace_and_nofollow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority()).unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "alpha").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "beta").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("a.txt"), tmp.path().join("link.txt")).unwrap();
+
+        let same_ren = run_action_in_dir(
+            &dir,
+            tmp.path(),
+            UserFsAction::Rename {
+                from: "./a.txt".into(),
+                to: "a.txt".into(),
+            },
+        );
+        assert!(!same_ren.ok && same_ren.code == codes::BAD_REQUEST);
+
+        let clobber = run_action_in_dir(
+            &dir,
+            tmp.path(),
+            UserFsAction::Rename {
+                from: "a.txt".into(),
+                to: "b.txt".into(),
+            },
+        );
+        assert!(!clobber.ok && clobber.code == codes::FILE_EXISTS);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("b.txt")).unwrap(),
+            "beta"
+        );
+
+        let sym_write = run_action_in_dir(
+            &dir,
+            tmp.path(),
+            UserFsAction::Write {
+                path: "link.txt".into(),
+                content: "clobber".into(),
+                expected_sha256: Some(sha256_hex(b"alpha")),
+                create_only: false,
+            },
+        );
+        assert!(!sym_write.ok && sym_write.code == codes::EDIT_CONFLICT);
     }
 }

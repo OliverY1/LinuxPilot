@@ -219,6 +219,7 @@ export function Users() {
     [expiryDate, setExpiryDate] = useState(""),
     [sshUser, setSshUser] = useState<string | null>(null),
     [newSshKey, setNewSshKey] = useState(""),
+    [sshKeyError, setSshKeyError] = useState(""),
     [deleteUser, setDeleteUser] = useState<string | null>(null),
     [removeHome, setRemoveHome] = useState(false);
   const canModify = useAllowed("users.modify"),
@@ -567,7 +568,10 @@ export function Users() {
       <Modal
         open={sshUser !== null}
         onOpenChange={(v) => {
-          if (!v) setSshUser(null);
+          if (!v) {
+            setSshUser(null);
+            setSshKeyError("");
+          }
         }}
         title={
           sshUser ? `SSH authorized keys: ${sshUser}` : "SSH authorized keys"
@@ -640,6 +644,40 @@ export function Users() {
                 const targetUser = sshUser;
                 const key = newSshKey.trim();
                 if (!key) return;
+                if (
+                  key.length > 8192 ||
+                  Array.from(key).some((ch) => {
+                    const code = ch.charCodeAt(0);
+                    return code < 0x20 || code === 0x7f;
+                  })
+                ) {
+                  setSshKeyError(
+                    "Enter a single-line OpenSSH public key without control characters.",
+                  );
+                  return;
+                }
+                const parts = key.split(/\s+/);
+                const allowedTypes = new Set([
+                  "ssh-ed25519",
+                  "sk-ssh-ed25519@openssh.com",
+                  "ecdsa-sha2-nistp256",
+                  "ecdsa-sha2-nistp384",
+                  "ecdsa-sha2-nistp521",
+                  "sk-ecdsa-sha2-nistp256@openssh.com",
+                  "ssh-rsa",
+                ]);
+                if (
+                  parts.length < 2 ||
+                  !allowedTypes.has(parts[0]) ||
+                  parts[1].length < 16 ||
+                  !/^[A-Za-z0-9+/]+=*$/.test(parts[1])
+                ) {
+                  setSshKeyError(
+                    "Enter a valid OpenSSH public key (for example ssh-ed25519 AAAA... comment).",
+                  );
+                  return;
+                }
+                setSshKeyError("");
                 setSshUser(null);
                 confirm({
                   operation: {
@@ -653,6 +691,7 @@ export function Users() {
                 });
               }}
             >
+              {sshKeyError && <Notice kind="error">{sshKeyError}</Notice>}
               <label>
                 New OpenSSH public key
                 <textarea
@@ -661,7 +700,10 @@ export function Users() {
                   spellCheck={false}
                   placeholder="ssh-ed25519 AAAA... comment"
                   value={newSshKey}
-                  onChange={(e) => setNewSshKey(e.target.value)}
+                  onChange={(e) => {
+                    setNewSshKey(e.target.value);
+                    if (sshKeyError) setSshKeyError("");
+                  }}
                 />
               </label>
               <Button type="submit">Review key addition</Button>
@@ -780,7 +822,8 @@ export function Groups() {
   const [create, setCreate] = useState(false),
     [group, setGroup] = useState<Group | null>(null),
     [renameTarget, setRenameTarget] = useState<Group | null>(null),
-    [newGroupName, setNewGroupName] = useState("");
+    [newGroupName, setNewGroupName] = useState(""),
+    [renameError, setRenameError] = useState("");
   if (q.isPending) return <Loading />;
   if (q.error) return <Failure error={q.error} />;
   function submit(e: FormEvent<HTMLFormElement>) {
@@ -863,6 +906,7 @@ export function Groups() {
                     disabled={g.gid < 1000 || g.gid >= 65534}
                     onClick={() => {
                       setNewGroupName(g.name);
+                      setRenameError("");
                       setRenameTarget(g);
                     }}
                   >
@@ -895,7 +939,10 @@ export function Groups() {
       <Modal
         open={renameTarget !== null}
         onOpenChange={(v) => {
-          if (!v) setRenameTarget(null);
+          if (!v) {
+            setRenameTarget(null);
+            setRenameError("");
+          }
         }}
         title={
           renameTarget ? `Rename group: ${renameTarget.name}` : "Rename group"
@@ -908,6 +955,11 @@ export function Groups() {
               e.preventDefault();
               const oldName = renameTarget.name;
               const nextName = newGroupName.trim();
+              if (nextName === oldName) {
+                setRenameError("Enter a different name to rename this group.");
+                return;
+              }
+              setRenameError("");
               setRenameTarget(null);
               confirm({
                 operation: {
@@ -921,11 +973,15 @@ export function Groups() {
               });
             }}
           >
+            {renameError && <Notice kind="error">{renameError}</Notice>}
             <label>
               New group name
               <input
                 value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
+                onChange={(e) => {
+                  setNewGroupName(e.target.value);
+                  if (renameError) setRenameError("");
+                }}
                 required
                 pattern="[a-z][a-z0-9_\-]{0,31}"
               />

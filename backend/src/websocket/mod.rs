@@ -15,9 +15,35 @@ use serde::Deserialize;
 use serde_json::json;
 use std::process::Stdio;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
+const MAX_WS_LINE_BYTES: usize = 128 * 1024;
+async fn read_line_bounded<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = reader
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut buf)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "line exceeded maximum allowed size",
+        ));
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in line"))
+}
 fn check_origin(s: &AppState, headers: &HeaderMap) -> ApiResult<()> {
     if headers.get("origin").and_then(|v| v.to_str().ok()) != Some(&s.config.public_origin) {
         return Err(ApiError::forbidden());
@@ -125,7 +151,7 @@ pub async fn logs(
             let Some(stdout) = child.stdout.take() else {
                 return;
             };
-            let mut lines = BufReader::new(stdout).lines();
+            let mut reader = BufReader::new(stdout);
             let mut validation = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 tokio::select! {
@@ -139,7 +165,7 @@ pub async fn logs(
                             break;
                         }
                     }
-                    line = lines.next_line() => match line {
+                    line = read_line_bounded(&mut reader, MAX_WS_LINE_BYTES) => match line {
                         Ok(Some(raw)) => {
                             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
                                 && let Ok(text) = serde_json::to_string(&inventory::parse_journal_entry(&v))
@@ -369,10 +395,10 @@ pub async fn terminal(
                 let _ = socket.send(Message::Close(None)).await;
                 return;
             }
-            let mut helper_lines = BufReader::new(read_half).lines();
+            let mut helper_reader = BufReader::new(read_half);
             let first = match tokio::time::timeout(
                 std::time::Duration::from_secs(10),
-                helper_lines.next_line(),
+                read_line_bounded(&mut helper_reader, MAX_WS_LINE_BYTES),
             )
             .await
             {
@@ -437,7 +463,7 @@ pub async fn terminal(
                             break;
                         }
                     }
-                    line = helper_lines.next_line() => match line {
+                    line = read_line_bounded(&mut helper_reader, MAX_WS_LINE_BYTES) => match line {
                         Ok(Some(raw)) => {
                             if tokio::time::timeout(
                                 std::time::Duration::from_secs(5),

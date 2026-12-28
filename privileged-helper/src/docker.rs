@@ -193,16 +193,21 @@ pub async fn status(policy: &Policy) -> anyhow::Result<Value> {
         }));
     }
     let version = ver_out.trim().to_string();
-    let (_, ps_out, _) =
+    let (ps_ok, ps_out, ps_err) =
         run_docker(&["ps", "--all", "--no-trunc", "--format", "{{json .}}"], 15).await?;
-    let (_, img_out, _) =
+    anyhow::ensure!(ps_ok, "Docker ps failed: {}", ps_err.trim());
+    let (img_ok, img_out, img_err) =
         run_docker(&["images", "--no-trunc", "--format", "{{json .}}"], 15).await?;
-    let (_, vol_out, _) = run_docker(&["volume", "ls", "--format", "{{json .}}"], 15).await?;
-    let (_, net_out, _) = run_docker(
+    anyhow::ensure!(img_ok, "Docker images failed: {}", img_err.trim());
+    let (vol_ok, vol_out, vol_err) =
+        run_docker(&["volume", "ls", "--format", "{{json .}}"], 15).await?;
+    anyhow::ensure!(vol_ok, "Docker volume ls failed: {}", vol_err.trim());
+    let (net_ok, net_out, net_err) = run_docker(
         &["network", "ls", "--no-trunc", "--format", "{{json .}}"],
         15,
     )
     .await?;
+    anyhow::ensure!(net_ok, "Docker network ls failed: {}", net_err.trim());
 
     Ok(json!({
         "installed": true,
@@ -235,6 +240,66 @@ pub async fn container_action(
         anyhow::bail!("Docker {} failed: {}", action.as_str(), err.trim());
     }
     Ok(None)
+}
+
+/// Extract an RFC3339 timestamp prefix emitted by `docker logs --timestamps`.
+fn line_timestamp_prefix(line: &str) -> Option<&str> {
+    let token = line.split_whitespace().next()?;
+    let b = token.as_bytes();
+    if b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[..4].iter().all(u8::is_ascii_digit)
+    {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+/// Merge stdout and stderr lines chronologically by `--timestamps` prefix
+/// before capping to the trailing `limit` bytes so newer stdout lines are
+/// never dropped in favor of older stderr lines.
+fn merge_timestamped_logs(stdout: &str, stderr: &str, limit: usize) -> (String, bool) {
+    let mut entries: Vec<(Option<&str>, u8, usize, &str)> = Vec::new();
+    let mut last_ts: Option<&str> = None;
+    for (idx, line) in stdout.lines().enumerate() {
+        let ts = line_timestamp_prefix(line).or(last_ts);
+        if ts.is_some() {
+            last_ts = ts;
+        }
+        entries.push((ts, 0, idx, line));
+    }
+    let mut last_err_ts: Option<&str> = None;
+    for (idx, line) in stderr.lines().enumerate() {
+        let ts = line_timestamp_prefix(line).or(last_err_ts);
+        if ts.is_some() {
+            last_err_ts = ts;
+        }
+        entries.push((ts, 1, idx, line));
+    }
+    entries.sort_by(|a, b| match (a.0, b.0) {
+        (Some(ta), Some(tb)) => ta.cmp(tb).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.1.cmp(&b.1).then(a.2.cmp(&b.2)),
+    });
+    let mut combined = String::new();
+    for (i, (_, _, _, line)) in entries.into_iter().enumerate() {
+        if i > 0 {
+            combined.push('\n');
+        }
+        combined.push_str(line);
+    }
+    if !combined.is_empty() && (stdout.ends_with('\n') || stderr.ends_with('\n')) {
+        combined.push('\n');
+    }
+    let truncated = combined.len() > limit;
+    let output = crate::packages::tail(&combined, limit).to_string();
+    (output, truncated)
 }
 
 /// Read bounded container logs (stdout + stderr, capped at 32 KiB).
@@ -310,15 +375,10 @@ pub async fn container_logs(container: &str, tail: u16) -> anyhow::Result<Value>
         let detail = String::from_utf8_lossy(&err_bytes);
         anyhow::bail!("Could not read container logs: {}", detail.trim());
     }
-    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
-    if !err_bytes.is_empty() {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&String::from_utf8_lossy(&err_bytes));
-    }
-    let truncated = out_trunc || err_trunc || combined.len() > MAX_LOG_BYTES;
-    let output = crate::packages::tail(&combined, MAX_LOG_BYTES).to_string();
+    let out_str = String::from_utf8_lossy(&out_bytes);
+    let err_str = String::from_utf8_lossy(&err_bytes);
+    let (output, merge_trunc) = merge_timestamped_logs(&out_str, &err_str, MAX_LOG_BYTES);
+    let truncated = out_trunc || err_trunc || merge_trunc;
     Ok(json!({
         "container": container,
         "tail": tail,
@@ -365,5 +425,41 @@ mod tests {
             vec!["restart", "--time", "15", id]
         );
         assert_eq!(action_args(id, DockerAction::Remove), vec!["rm", id]);
+    }
+
+    #[test]
+    fn merges_stdout_and_stderr_chronologically_and_keeps_newest_tail() {
+        let old_err = format!(
+            "2026-12-28T10:00:00.000000000Z err-old {}\n",
+            "e".repeat(200)
+        );
+        let new_out = format!(
+            "2026-12-28T10:00:05.000000000Z out-new {}\n",
+            "o".repeat(200)
+        );
+        let (merged, truncated) = merge_timestamped_logs(&new_out, &old_err, 260);
+        assert!(truncated);
+        assert!(
+            merged.contains("out-new"),
+            "newer stdout was dropped: {merged}"
+        );
+        assert!(
+            !merged.contains("err-old"),
+            "older stderr should be trimmed first"
+        );
+
+        let s_out = "2026-12-28T10:00:01Z first\n2026-12-28T10:00:03Z third\n";
+        let s_err = "2026-12-28T10:00:02Z second\n";
+        let (ordered, trunc2) = merge_timestamped_logs(s_out, s_err, 1024);
+        assert!(!trunc2);
+        let lines: Vec<&str> = ordered.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "2026-12-28T10:00:01Z first",
+                "2026-12-28T10:00:02Z second",
+                "2026-12-28T10:00:03Z third",
+            ]
+        );
     }
 }

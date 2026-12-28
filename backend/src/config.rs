@@ -52,6 +52,15 @@ impl IpNet {
                     Ok(Self::V4(Ipv4Addr::from(u32::from(addr) & mask), prefix))
                 }
                 IpAddr::V6(addr) => {
+                    if let Some(v4) = addr.to_ipv4_mapped() {
+                        anyhow::ensure!(
+                            (97..=128).contains(&prefix),
+                            "IPv4-mapped IPv6 trusted_proxies prefix must be 97..=128 (wildcards forbidden): {trimmed}"
+                        );
+                        let v4_prefix = prefix - 96;
+                        let mask = u32::MAX.checked_shl(32 - u32::from(v4_prefix)).unwrap_or(0);
+                        return Ok(Self::V4(Ipv4Addr::from(u32::from(v4) & mask), v4_prefix));
+                    }
                     anyhow::ensure!(
                         (1..=128).contains(&prefix),
                         "IPv6 trusted_proxies prefix must be 1..=128 (wildcards forbidden): {trimmed}"
@@ -139,6 +148,10 @@ impl Config {
                 let path = args
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("--config needs a file"))?;
+                anyhow::ensure!(
+                    !path.starts_with("--"),
+                    "--config needs a file, got flag '{path}'"
+                );
                 anyhow::ensure!(args.next().is_none(), "Unexpected extra arguments");
                 return Self::load_file(std::path::Path::new(&path));
             }
@@ -324,5 +337,13 @@ mod tests {
             ),
             "203.0.113.55"
         );
+
+        // IPv4-mapped IPv6 CIDRs canonicalize to IPv4 so contains() matches dual-stack peers,
+        // while /96 wildcards (::ffff:0.0.0.0/96) are rejected.
+        assert!(IpNet::parse("::ffff:0.0.0.0/96").is_err());
+        let mapped_cidr = IpNet::parse("::ffff:10.20.0.0/112").unwrap();
+        assert_eq!(mapped_cidr, IpNet::V4(Ipv4Addr::new(10, 20, 0, 0), 16));
+        assert!(mapped_cidr.contains("::ffff:10.20.5.4".parse().unwrap()));
+        assert!(mapped_cidr.contains("10.20.5.4".parse().unwrap()));
     }
 }

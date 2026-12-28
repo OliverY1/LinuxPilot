@@ -1,3 +1,38 @@
+linuxpilot (1.0.1) unstable; urgency=medium
+
+  * Harden backend authentication, rate limiting, and proxy handling: validate
+    Origin/session/CSRF before consuming strict auth/totp buckets, cap
+    totp_required auth-slot refunds with a dedicated totp_challenge bucket,
+    require current Linux password verification on /auth/2fa/setup, skip
+    leading malformed linuxpilot_session cookies instead of shadowing valid
+    cookies, canonicalize IPv4-mapped IPv6 trusted_proxies CIDRs, and register
+    trailing-slash SPA routes alongside bounded 128 KiB WebSocket line reads.
+  * Harden filesystem and privileged-helper operations: refuse symlink and
+    hardlink overwrites in managed scope, use atomic renameat2(RENAME_NOREPLACE)
+    with normalized paths and parent fsync across managed, home, and root
+    scopes, support safe non-recursive chmod/chown/set_acl on single
+    directories, expand protected OS mount targets/subtrees, reject IPv4-mapped
+    IPv6 network/gateway payloads, and sync helper protected_packages into
+    package previews.
+  * Fix helper reliability and diagnostics: merge Docker stdout/stderr
+    chronologically with exit-code checks, bound terminal client frames and
+    stop resetting idle timers on passive output, poll SMART drives
+    concurrently within a 15 s budget, share single-pass octal fstab/mount
+    unescaping and report topmost stacked mounts, handle tab-separated
+    commented APT lines, roll back failed scheduler unit upserts, clear
+    expired rollback snapshots after failed restores, add Recommends: acl,
+    and fix CLI flag parsing edge cases.
+  * Fix UI validation, state, and accessibility issues across Firewall (proto
+    ordering & OpenSSH profile detection), Packages (install validation &
+    TransactionDialog async cleanup), SSH (refetch/rollback form sync & empty
+    apply guard), Files (non-recursive directory defaults, ACL mask & scope
+    gating), Storage (hide TRIM on read-only mounts), Overview (network
+    rollback banner & loopback-excluded metrics), Auth/Settings (2FA setup
+    password step, TOTP reset on username edit, user-menu dismiss), Admin
+    (SSH key & group rename checks), and sync Playwright E2E 2FA setup test.
+
+ -- Oliver Youness <OliverY1@users.noreply.github.com>  Mon, 28 Dec 2026 22:30:00 +0100
+
 linuxpilot (1.0.0) unstable; urgency=medium
 
   * Release LinuxPilot 1.0.0 following full live exploratory QA verification

@@ -796,7 +796,7 @@ export function ModeDialog({
   useEffect(() => {
     if (target) {
       setMode(target.mode);
-      setRecursive(scope === "managed" && Boolean(target.isDirectory));
+      setRecursive(false);
     }
   }, [target, scope]);
   const octal = mode.toString(8).padStart(4, "0");
@@ -906,7 +906,7 @@ export function OwnerDialog({
     if (!target) return;
     setUid(target.uid);
     setGid(target.gid);
-    setRecursive(scope === "managed" && Boolean(target.isDirectory));
+    setRecursive(false);
   }, [target, scope]);
   const applyRecursive =
     scope === "managed" && Boolean(target?.isDirectory) && recursive;
@@ -999,6 +999,7 @@ export function AclDialog({
   const [entries, setEntries] = useState<AclEntry[]>([]),
     [subjectType, setSubjectType] = useState<"user" | "group">("user"),
     [subjectName, setSubjectName] = useState(""),
+    [aclError, setAclError] = useState(""),
     [recursive, setRecursive] = useState(false);
   const q = useQuery({
     queryKey: ["file-acl", path],
@@ -1006,7 +1007,7 @@ export function AclDialog({
       api<{ path: string; entries: AclEntry[] }>(
         `/files/acl?path=${encodeURIComponent(path!)}&scope=managed`,
       ),
-    enabled: path !== null,
+    enabled: path !== null && scope === "managed",
     retry: false,
   });
   useEffect(() => {
@@ -1014,7 +1015,8 @@ export function AclDialog({
   }, [path, q.data]);
   useEffect(() => {
     setSubjectName("");
-    setRecursive(scope === "managed" && Boolean(isDirectory));
+    setAclError("");
+    setRecursive(false);
   }, [path, isDirectory, scope]);
   const applyRecursive =
     scope === "managed" && Boolean(isDirectory) && recursive;
@@ -1038,6 +1040,13 @@ export function AclDialog({
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (subjectName.trim()) {
+                setAclError(
+                  `Click "Add entry" to include "${subjectName.trim()}" or clear the subject field first.`,
+                );
+                return;
+              }
+              setAclError("");
               const hasNamed = entries.some(
                 (entry) =>
                   (entry.subject_type === "user" ||
@@ -1048,14 +1057,20 @@ export function AclDialog({
               if (
                 hasNamed &&
                 !normalized.some((x) => x.subject_type === "mask")
-              )
+              ) {
+                const maskedEntries = normalized.filter(
+                  (x) =>
+                    x.subject_type === "group" ||
+                    (x.subject_type === "user" && !!x.subject),
+                );
                 normalized.push({
                   subject_type: "mask",
                   subject: null,
-                  read: true,
-                  write: true,
-                  execute: false,
+                  read: maskedEntries.some((x) => x.read) || true,
+                  write: maskedEntries.some((x) => x.write),
+                  execute: maskedEntries.some((x) => x.execute),
                 });
+              }
               onClose();
               confirm({
                 operation: {
@@ -1151,7 +1166,10 @@ export function AclDialog({
                 placeholder="regular user or group"
                 value={subjectName}
                 pattern="[a-z][a-z0-9_\-]{0,31}"
-                onChange={(e) => setSubjectName(e.target.value)}
+                onChange={(e) => {
+                  setSubjectName(e.target.value);
+                  setAclError("");
+                }}
               />
               <Button
                 type="button"
@@ -1159,14 +1177,24 @@ export function AclDialog({
                 size="sm"
                 onClick={() => {
                   const clean = subjectName.trim();
+                  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(clean)) {
+                    setAclError(
+                      "Enter a valid Linux user or group name (lowercase letters, digits, _ or -).",
+                    );
+                    return;
+                  }
                   if (
-                    !/^[a-z][a-z0-9_-]{0,31}$/.test(clean) ||
                     entries.some(
                       (x) =>
                         x.subject_type === subjectType && x.subject === clean,
                     )
-                  )
+                  ) {
+                    setAclError(
+                      `An ACL entry for ${subjectType}:${clean} already exists.`,
+                    );
                     return;
+                  }
+                  setAclError("");
                   setEntries((prev) => [
                     ...prev,
                     {
@@ -1183,12 +1211,21 @@ export function AclDialog({
                 Add entry
               </Button>
             </div>
+            {aclError && <Notice kind="error">{aclError}</Notice>}
             {scope === "managed" && Boolean(isDirectory) && (
               <label className="checkbox">
                 <input
                   type="checkbox"
                   checked={recursive}
-                  onChange={(e) => setRecursive(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRecursive(checked);
+                    if (checked) {
+                      setEntries((prev) =>
+                        prev.map((row) => ({ ...row, execute: false })),
+                      );
+                    }
+                  }}
                 />
                 Apply recursively to all contained files and subdirectories
               </label>

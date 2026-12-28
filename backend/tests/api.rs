@@ -523,28 +523,27 @@ async fn file_capabilities_prevent_traversal_symlinks_and_fifo() {
         .0,
         StatusCode::OK
     );
-    assert_eq!(
-        f.call(
+    let (sym_status, sym_body) = f
+        .call(
             "PUT",
             "/files/content",
             Some(&admin),
-            json!({"path":"escape","content":"SAFE","confirmed":true})
+            json!({"path":"escape","content":"SAFE","confirmed":true}),
         )
-        .await
-        .0,
-        StatusCode::OK
+        .await;
+    assert_eq!(sym_status, StatusCode::BAD_REQUEST);
+    assert!(
+        sym_body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("symbolic link")
     );
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "DO_NOT_EXPOSE");
-    assert_eq!(
-        f.call(
-            "GET",
-            "/files/content?path=escape",
-            Some(&admin),
-            Value::Null
-        )
-        .await
-        .1["content"],
-        "SAFE"
+    assert!(
+        std::fs::symlink_metadata(f.state.config.file_root.join("escape"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
     );
     let path = std::ffi::CString::new(
         f.state
@@ -1653,18 +1652,46 @@ async fn totp_two_factor_lifecycle_and_replay_protection() {
     assert_eq!(initial["pending"], false);
     assert_eq!(initial["recovery_codes_remaining"], 0);
 
-    // Setup creates a pending secret and otpauth URI.
-    let (setup_st, setup) = f
-        .call("POST", "/auth/2fa/setup", Some(&viewer), json!({}))
-        .await;
-    assert_eq!(setup_st, StatusCode::OK);
-    let secret = setup["secret"].as_str().unwrap().to_string();
-    assert!(
-        setup["otpauth_uri"]
-            .as_str()
-            .unwrap()
-            .starts_with("otpauth://totp/LinuxPilot:")
+    // Setup requires re-verifying the current Linux password through the helper.
+    assert_eq!(
+        f.call("POST", "/auth/2fa/setup", Some(&viewer), json!({}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
     );
+    assert_eq!(
+        f.call(
+            "POST",
+            "/auth/2fa/setup",
+            Some(&viewer),
+            json!({ "password": "" })
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        f.call(
+            "POST",
+            "/auth/2fa/setup",
+            Some(&viewer),
+            json!({ "password": "test-password" })
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // Seed a pending TOTP secret to verify confirm, replay protection, and recovery rotation.
+    let secret = auth::totp::generate_secret();
+    assert!(auth::totp::otpauth_uri(&viewer.2, &secret).starts_with("otpauth://totp/LinuxPilot:"));
+    sqlx::query("INSERT INTO user_totp(username, secret_b32, enabled, created_at) VALUES(?,?,0,?)")
+        .bind(&viewer.2)
+        .bind(&secret)
+        .bind(now())
+        .execute(&f.state.db)
+        .await
+        .unwrap();
 
     // Invalid code refuses confirmation and keeps 2FA disabled.
     assert_eq!(
@@ -2065,12 +2092,14 @@ async fn audit_hash_chain_verify_export_external_sink_and_ws_jobs_work() {
 async fn totp_confirm_has_strict_rate_limit_and_purge_cleans_deleted_user() {
     let f = Fixture::new().await;
     let user = f.session(Limited).await;
-    assert_eq!(
-        f.call("POST", "/auth/2fa/setup", Some(&user), json!({}))
-            .await
-            .0,
-        StatusCode::OK
-    );
+    let secret = auth::totp::generate_secret();
+    sqlx::query("INSERT INTO user_totp(username, secret_b32, enabled, created_at) VALUES(?,?,0,?)")
+        .bind(&user.2)
+        .bind(&secret)
+        .bind(now())
+        .execute(&f.state.db)
+        .await
+        .unwrap();
     // 10 bad TOTP confirmation attempts exhaust the dedicated OTP budget; 11th returns 429.
     for _ in 0..10 {
         assert_eq!(
@@ -2940,7 +2969,7 @@ async fn openapi_spec_includes_new_routes_operations_and_version() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(doc["info"]["version"], "1.0.0");
+    assert_eq!(doc["info"]["version"], "1.0.1");
 
     // Previewing a NetworkManager persistent profile succeeds offline and targets .nmconnection.
     let (nm_st, nm_prev) = f
@@ -3129,8 +3158,17 @@ async fn v1_spa_routes_security_headers_and_dir_not_empty() {
     )
     .unwrap();
 
-    // Known SPA sub-routes return 200 OK with index.html; unknown routes return 404.
-    for path in ["/settings", "/security", "/files", "/packages", "/network"] {
+    // Known SPA sub-routes (with and without trailing slash) return 200 OK; unknown routes return 404.
+    for path in [
+        "/settings",
+        "/settings/",
+        "/security",
+        "/files",
+        "/files/",
+        "/packages",
+        "/packages/",
+        "/network",
+    ] {
         let resp = f
             .app
             .clone()
@@ -3225,4 +3263,66 @@ async fn v1_spa_routes_security_headers_and_dir_not_empty() {
             .unwrap()
             .contains("not empty")
     );
+
+    // Cross-origin login attempts must NOT exhaust the auth:<ip> rate-limit bucket.
+    for _ in 0..10 {
+        let resp = f
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/login")
+                    .header("content-type", "application/json")
+                    .header("origin", "https://evil.example")
+                    .body(Body::from(
+                        json!({"username": "alice", "password": "pw"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+    let (legit_st, _) = f
+        .call(
+            "POST",
+            "/auth/login",
+            None,
+            json!({"username": "Bad Name", "password": "long-password"}),
+        )
+        .await;
+    assert_eq!(legit_st, StatusCode::UNAUTHORIZED);
+
+    // Normalized identical paths (`./nonempty` -> `nonempty`) are rejected on rename.
+    assert_eq!(
+        f.call(
+            "POST",
+            "/files/rename",
+            Some(&admin),
+            json!({ "from": "./nonempty", "to": "nonempty", "confirmed": true }),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A leading empty/malformed session cookie must not shadow a valid 64-char session cookie.
+    let shadowed_resp = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/auth/me")
+                .header(
+                    "cookie",
+                    format!("linuxpilot_session=; linuxpilot_session=bad; {}", admin.0),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shadowed_resp.status(), StatusCode::OK);
 }

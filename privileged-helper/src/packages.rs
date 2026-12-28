@@ -547,7 +547,12 @@ pub fn rewrite_apt_list(content: &str, enabled: bool) -> anyhow::Result<String> 
             found = true;
             // When enabling a file that wasn't disabled with LinuxPilot's marker,
             // only uncomment `deb` entries (never intentionally commented `# deb-src`).
-            if enabled && !has_marked && uncommented.starts_with("deb ") {
+            if enabled
+                && !has_marked
+                && uncommented
+                    .strip_prefix("deb")
+                    .is_some_and(|rest| rest.starts_with([' ', '\t']))
+            {
                 out.push(uncommented.to_string());
             } else {
                 out.push(line.to_string());
@@ -700,6 +705,9 @@ pub fn set_apt_source_in_dir(dir_path: &Path, file: &str, enabled: bool) -> anyh
         }
         tmp.sync_all()?;
         dir.rename(&temp, &dir, file)?;
+        if let Ok(parent_dir) = std::fs::File::open(dir_path) {
+            let _ = parent_dir.sync_all();
+        }
         Ok(())
     })();
     if let Err(err) = res {
@@ -1412,5 +1420,9 @@ deb https://example.com/apt bookworm main
         assert!(reenabled.contains("deb https://example.com/apt bookworm main\n"));
         assert!(reenabled.contains("# deb-src https://example.com/apt bookworm main\n"));
         assert!(!reenabled.contains("\ndeb-src "));
+
+        let tab_commented = "# deb\thttps://example.com/apt bookworm main\n";
+        let enabled_tab = rewrite_apt_list(tab_commented, true).unwrap();
+        assert_eq!(enabled_tab, "deb\thttps://example.com/apt bookworm main\n");
     }
 }

@@ -54,6 +54,7 @@ Installed-Size: $pilot_installed_kb
 Maintainer: $pilot_maintainer
 Homepage: https://github.com/OliverY1/LinuxPilot
 Depends: $pilot_libs, adduser, passwd, libpam-runtime, libpam-modules, systemd (>= 249), iproute2
+Recommends: acl
 Description: Native single-host Linux server administration
  Sign in with Linux accounts through PAM, turn on administrative access as a
  member of the sudo group, and manage users, files, services and logs.

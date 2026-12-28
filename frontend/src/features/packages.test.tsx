@@ -211,6 +211,18 @@ describe("packages", () => {
     ]);
   });
 
+  it("validates install package names before opening transaction preview", async () => {
+    const { mutate } = setup();
+    fireEvent.change(await screen.findByLabelText("Packages to install"), {
+      target: { value: "Bad_Pkg!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview install" }));
+    expect(
+      await screen.findByText(/Invalid package name "Bad_Pkg!"/),
+    ).toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
   it("is read only without administrative access", async () => {
     setup({ permissions: ["packages.read"] });
     expect(

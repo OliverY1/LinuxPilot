@@ -73,6 +73,71 @@ describe("firewall", () => {
     expect(
       hasSshRule({ ...ACTIVE_UFW, active: false, rules: [], added_rules: [] }),
     ).toBe(false);
+    // Outgoing rules, deny rules with "allow" in comment, and IPv6-only rules must not suppress lockout warning.
+    expect(
+      hasSshRule({
+        ...ACTIVE_UFW,
+        active: false,
+        rules: [],
+        added_rules: ["ufw allow out 22/tcp"],
+      }),
+    ).toBe(false);
+    expect(
+      hasSshRule({
+        ...ACTIVE_UFW,
+        active: false,
+        rules: [],
+        added_rules: ["ufw deny in 22/tcp comment allow-later"],
+      }),
+    ).toBe(false);
+    expect(
+      hasSshRule({
+        ...ACTIVE_UFW,
+        active: false,
+        rules: [],
+        added_rules: ["ufw allow proto udp to any port 22"],
+      }),
+    ).toBe(false);
+    expect(
+      hasSshRule({
+        ...ACTIVE_UFW,
+        active: false,
+        rules: [],
+        added_rules: ["ufw allow OpenSSH"],
+      }),
+    ).toBe(true);
+    expect(
+      hasSshRule({
+        ...ACTIVE_UFW,
+        rules: [
+          {
+            number: 1,
+            to: "OpenSSH",
+            action: "allow",
+            direction: "in",
+            from: "Anywhere",
+            v6: false,
+          },
+        ],
+        added_rules: [],
+      }),
+    ).toBe(true);
+    expect(
+      hasSshRule({
+        ...ACTIVE_UFW,
+        rules: [
+          {
+            number: 1,
+            to: "22/tcp (v6)",
+            action: "allow",
+            direction: "in",
+            from: "Anywhere (v6)",
+            v6: true,
+          },
+        ],
+        added_rules: [],
+      }),
+    ).toBe(false);
   });
 
   it("shows a clean notice when UFW is not installed", async () => {

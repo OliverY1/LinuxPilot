@@ -138,6 +138,9 @@ pub fn write_atomic(path: &Path, content: &str, mode: u32) -> anyhow::Result<()>
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
         Ok(())
     })() {
         let _ = std::fs::remove_file(&tmp);
@@ -454,8 +457,26 @@ async fn run_worker(args: &[String]) -> anyhow::Result<()> {
         summary = %snap.pending.summary,
         "Unconfirmed change timed out; executing automatic rollback"
     );
-    execute_restore(&snap.payload).await?;
-    remove_snapshot(dir, domain)?;
+    let restore_res = execute_restore(&snap.payload).await;
+    // Always remove the expired snapshot after the one-shot dead-man's-switch
+    // runs so a failed restore does not leave the domain permanently wedged.
+    if let Err(rm_err) = remove_snapshot(dir, domain) {
+        tracing::error!(
+            domain = domain.as_str(),
+            rollback_id = id,
+            error = %rm_err,
+            "Failed removing rollback snapshot after automatic rollback attempt"
+        );
+    }
+    if let Err(err) = restore_res {
+        tracing::error!(
+            domain = domain.as_str(),
+            rollback_id = id,
+            error = %err,
+            "Automatic rollback failed; cleared expired rollback snapshot"
+        );
+        return Err(err);
+    }
     tracing::info!(
         domain = domain.as_str(),
         rollback_id = id,

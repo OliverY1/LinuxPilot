@@ -108,6 +108,12 @@ versioned migrations during startup. A migration failure prevents startup.
 Running services are restarted by package hooks; inspect journal errors after
 upgrade and review the helper policy's `services` list.
 
+### Upgrading from 1.0.0 to 1.0.1
+
+1.0.1 is a drop-in upgrade from 1.0.0 with zero new schema migrations (`0007` remains the latest schema) and no `/etc/linuxpilot/linuxpilot.toml` or `/etc/linuxpilot/helper.toml` changes required:
+
+- Hardens `/auth/2fa/setup` with Linux password confirmation, fixes auth rate-limit ordering and `totp_challenge` refund caps, fixes session cookie shadowing and dual-stack IPv4-mapped IPv6 `trusted_proxies` CIDRs, adds atomic `renameat2(RENAME_NOREPLACE)` across managed/home/root scopes, enables safe non-recursive single-directory `chmod`/`chown`/`set_acl`, polls SMART concurrently with shared single-pass fstab unescaping and topmost stacked mount reporting, adds `Recommends: acl` to the `.deb`, and fixes Firewall, Packages, SSH, Files, Overview, Storage, and Administration UI edge cases.
+
 ### Upgrading from 0.17.x to 1.0.0
 
 1.0.0 is a drop-in upgrade from 0.17.x with zero new schema migrations (`0007` remains the latest schema) and no `/etc/linuxpilot/linuxpilot.toml` or `/etc/linuxpilot/helper.toml` changes required:

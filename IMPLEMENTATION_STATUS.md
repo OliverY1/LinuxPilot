@@ -1,8 +1,24 @@
 # Implementation status
 
-LinuxPilot **1.0.0** is the first stable release of LinuxPilot (a security-sensitive
+LinuxPilot **1.0.1** is the latest maintenance release of LinuxPilot (a security-sensitive
 server administration suite; it has not yet undergone an independent third-party
-security audit). Updated 2026-12-25.
+security audit). Updated 2026-12-28.
+
+> **1.0.1 Completes Post-1.0 Security, Helper & UI Hardening**
+> fixing 27 audit findings across backend, privileged helper, shared protocol,
+> packaging, and React frontend: requires Linux password verification on
+> `/auth/2fa/setup`, checks `Origin`/session/CSRF before strict auth/totp rate
+> limits with a capped `totp_challenge` refund bucket, avoids session cookie
+> shadowing, canonicalizes IPv4-mapped IPv6 `trusted_proxies` CIDRs, enforces
+> 128 KiB bounded WS line reads and trailing-slash SPA routes, adds atomic
+> `renameat2(RENAME_NOREPLACE)` and `nofollow` write/symlink/hardlink guards
+> across managed/home/root scopes, supports safe non-recursive single-directory
+> `chmod`/`chown`/`set_acl`, polls SMART concurrently with shared single-pass
+> fstab unescaping and topmost stacked mount reporting, merges Docker logs
+> chronologically, bounds PTY frames and idle timers, adds `Recommends: acl`,
+> fixes Firewall `proto`/OpenSSH detection, Package install validation &
+> `TransactionDialog` async races, SSH form refetch/rollback sync, Overview
+> network rollback banners, and aligns Playwright E2E 2FA tests.
 
 > **1.0.0 Completes Pre-1.0 QA Remediation & Release Polish**
 > resolving all 13 verified issues and key usability items documented in

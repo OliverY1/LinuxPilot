@@ -413,15 +413,36 @@ pub const PROTECTED_MOUNT_TARGETS: &[&str] = &[
     "/",
     "/boot",
     "/boot/efi",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
     "/etc",
     "/usr",
     "/var",
+    "/var/log",
+    "/var/lib/linuxpilot",
+    "/srv/linuxpilot/files",
     "/home",
+    "/root",
+    "/tmp",
     "/proc",
     "/sys",
     "/dev",
     "/run",
     "/snap",
+];
+/// Core OS directory subtrees whose child mounts are also protected.
+const PROTECTED_MOUNT_SUBTREES: &[&str] = &[
+    "/boot/",
+    "/etc/",
+    "/usr/",
+    "/proc/",
+    "/sys/",
+    "/dev/",
+    "/run/",
+    "/var/lib/linuxpilot/",
+    "/srv/linuxpilot/files/",
 ];
 pub fn is_protected_mount_target(path: &str) -> bool {
     let parts: Vec<&str> = path
@@ -434,6 +455,9 @@ pub fn is_protected_mount_target(path: &str) -> bool {
         format!("/{}", parts.join("/"))
     };
     PROTECTED_MOUNT_TARGETS.contains(&normalized.as_str())
+        || PROTECTED_MOUNT_SUBTREES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
 }
 /// Clean absolute mount path (no traversal, whitespace, control characters, or shell characters).
 pub fn valid_mount_target(path: &str) -> bool {
@@ -449,6 +473,44 @@ pub fn valid_mount_target(path: &str) -> bool {
         && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/_.-+".contains(&b))
+}
+/// Decodes standard single-pass octal escapes used in `/etc/fstab` and `/proc/mounts`
+/// (`\040` space, `\011` tab, `\012` newline, `\134` backslash).
+pub fn unescape_fstab_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = String::with_capacity(field.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            match &bytes[i + 1..i + 4] {
+                b"040" => {
+                    out.push(' ');
+                    i += 4;
+                    continue;
+                }
+                b"011" => {
+                    out.push('\t');
+                    i += 4;
+                    continue;
+                }
+                b"012" => {
+                    out.push('\n');
+                    i += 4;
+                    continue;
+                }
+                b"134" => {
+                    out.push('\\');
+                    i += 4;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = field[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1682,11 +1744,16 @@ pub fn valid_interface_cidr(value: &str) -> bool {
     let Some((ip, prefix)) = parse_cidr(value) else {
         return false;
     };
-    if prefix == 0 || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+    let canonical = ip.to_canonical();
+    if prefix == 0
+        || canonical.is_loopback()
+        || canonical.is_unspecified()
+        || canonical.is_multicast()
+    {
         return false;
     }
     if let std::net::IpAddr::V6(v6) = ip
-        && is_ipv6_link_local(v6)
+        && (is_ipv6_link_local(v6) || v6.to_ipv4_mapped().is_some())
     {
         return false;
     }
@@ -1744,7 +1811,12 @@ pub fn valid_network_change(change: &NetworkChange) -> Result<(), &'static str> 
                 let gw_ip = gw
                     .parse::<std::net::IpAddr>()
                     .map_err(|_| "Gateway must be a valid IPv4 or IPv6 address")?;
-                if gw_ip.is_unspecified() || gw_ip.is_multicast() || gw_ip.is_loopback() {
+                let gw_canonical = gw_ip.to_canonical();
+                if gw_canonical.is_unspecified()
+                    || gw_canonical.is_multicast()
+                    || gw_canonical.is_loopback()
+                    || matches!(gw_ip, std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some())
+                {
                     return Err("Gateway must be a unicast non-loopback IP address");
                 }
                 if let Some((dst_ip, _)) = parse_cidr(destination)
@@ -2821,6 +2893,7 @@ pub mod codes {
     pub const ADMIN_SESSION_INVALID: &str = "admin_session_invalid";
     pub const OPERATION_REJECTED: &str = "operation_rejected";
     pub const FILE_EXISTS: &str = "file_exists";
+    pub const DIRECTORY_NOT_EMPTY: &str = "directory_not_empty";
     pub const EDIT_CONFLICT: &str = "edit_conflict";
     pub const NOT_FOUND: &str = "not_found";
     pub const PERMISSION_DENIED: &str = "permission_denied";
@@ -4125,6 +4198,27 @@ mod tests {
         assert!(is_protected_mount_target("/."));
         assert!(is_protected_mount_target("/etc/."));
         assert!(is_protected_mount_target("/./boot"));
+        assert!(is_protected_mount_target("/tmp"));
+        assert!(is_protected_mount_target("/root"));
+        assert!(is_protected_mount_target("/var/log"));
+        assert!(is_protected_mount_target("/var/lib/linuxpilot"));
+        assert!(is_protected_mount_target("/srv/linuxpilot/files"));
+        assert!(is_protected_mount_target("/etc/systemd"));
+        assert!(!is_protected_mount_target("/mnt/data"));
+        assert!(!is_protected_mount_target("/srv/backups"));
+
+        assert!(!valid_interface_cidr("::ffff:127.0.0.1/120"));
+        assert!(!valid_interface_cidr("::ffff:0.0.0.0/120"));
+        assert!(!valid_interface_cidr("::ffff:192.168.1.10/120"));
+        assert!(
+            valid_network_change(&NetworkChange::AddRoute {
+                destination: "default".into(),
+                gateway: Some("::ffff:127.0.0.1".into()),
+                interface: "eth0".into(),
+                metric: None,
+            })
+            .is_err()
+        );
 
         let dhcp_with_gw = NetworkProfileSpec {
             interface: "eth0".into(),

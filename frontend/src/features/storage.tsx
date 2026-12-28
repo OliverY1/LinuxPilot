@@ -385,20 +385,22 @@ export function Storage() {
                         label: "Actions",
                         render: (m: MountEntry) => (
                           <div className="row-actions">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setActionError("");
-                                setPending({
-                                  target: m.target,
-                                  action: "fstrim",
-                                });
-                              }}
-                            >
-                              <Sparkles size={13} />
-                              TRIM
-                            </Button>
+                            {!m.read_only && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setActionError("");
+                                  setPending({
+                                    target: m.target,
+                                    action: "fstrim",
+                                  });
+                                }}
+                              >
+                                <Sparkles size={13} />
+                                TRIM
+                              </Button>
+                            )}
                             {!m.protected && !m.read_only && (
                               <Button
                                 size="sm"

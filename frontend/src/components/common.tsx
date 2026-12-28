@@ -110,6 +110,26 @@ export interface Column<T> {
   value?: (row: T) => string | number;
   render?: (row: T) => ReactNode;
 }
+function rowKey(row: object, fallback: number): string | number {
+  const rec = row as Record<string, unknown>;
+  for (const field of [
+    "id",
+    "pid",
+    "name",
+    "unit",
+    "ifname",
+    "target",
+    "path",
+    "number",
+    "username",
+  ]) {
+    const val = rec[field];
+    if (typeof val === "string" || typeof val === "number") {
+      return `${field}:${val}`;
+    }
+  }
+  return fallback;
+}
 export function DataTable<T extends object>({
   rows,
   columns,
@@ -126,20 +146,32 @@ export function DataTable<T extends object>({
     [desc, setDesc] = useState(false),
     [page, setPage] = useState(0);
   const filtered = useMemo(() => {
-    const data = hideSearch
-      ? [...rows]
-      : rows.filter((r) =>
-          JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
-        );
+    const needle = search.trim().toLowerCase();
+    const searchableCols = columns.filter((c) => c.key !== "actions");
+    const data =
+      hideSearch || !needle
+        ? [...rows]
+        : rows.filter((r) => {
+            const rec = r as Record<string, unknown>;
+            return searchableCols.some((c) => {
+              const raw = c.value ? c.value(r) : rec[c.key];
+              if (raw === null || raw === undefined) return false;
+              const text =
+                typeof raw === "object" ? JSON.stringify(raw) : String(raw);
+              return text.toLowerCase().includes(needle);
+            });
+          });
     const col = columns.find((c) => c.key === sort);
     if (col)
       data.sort((a, b) => {
-        const x =
-          col.value?.(a) ??
-          String((a as Record<string, unknown>)[col.key] ?? "");
-        const y =
-          col.value?.(b) ??
-          String((b as Record<string, unknown>)[col.key] ?? "");
+        const rawA = col.value
+          ? col.value(a)
+          : (a as Record<string, unknown>)[col.key];
+        const rawB = col.value
+          ? col.value(b)
+          : (b as Record<string, unknown>)[col.key];
+        const x = typeof rawA === "number" ? rawA : String(rawA ?? "");
+        const y = typeof rawB === "number" ? rawB : String(rawB ?? "");
         return (
           (typeof x === "number" && typeof y === "number"
             ? x - y
@@ -198,7 +230,7 @@ export function DataTable<T extends object>({
           </thead>
           <tbody>
             {filtered.slice(current * 25, current * 25 + 25).map((r, i) => (
-              <tr key={i}>
+              <tr key={rowKey(r, current * 25 + i)}>
                 {columns.map((c) => (
                   <td key={c.key}>
                     {c.render

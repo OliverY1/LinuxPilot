@@ -82,7 +82,7 @@ impl DataDirLock {
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
             anyhow::bail!(
-                "Cannot acquire exclusive lock on {} (is linuxpilot.service still running? Stop it before restoring)",
+                "Cannot acquire exclusive lock on {} (another linuxpilot process is using this data directory; stop linuxpilot.service first)",
                 lock_path.display()
             );
         }

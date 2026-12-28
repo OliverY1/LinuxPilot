@@ -244,11 +244,9 @@ pub async fn from_headers(s: &AppState, headers: &HeaderMap) -> ApiResult<Auth> 
         .filter_map(|v| v.to_str().ok())
         .flat_map(|c| c.split(';'))
         .map(str::trim)
-        .find_map(|c| c.strip_prefix("linuxpilot_session="))
+        .filter_map(|c| c.strip_prefix("linuxpilot_session="))
+        .find(|t| t.len() == 64)
         .ok_or_else(ApiError::unauthenticated)?;
-    if token.len() != 64 {
-        return Err(ApiError::unauthenticated());
-    }
     from_hash(s, &digest(token)).await
 }
 pub async fn from_hash(s: &AppState, hash: &str) -> ApiResult<Auth> {
@@ -613,6 +611,11 @@ pub async fn logout(State(s): State<AppState>, auth: Auth) -> ApiResult<Response
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TotpSetupBody {
+    pub password: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TotpCodeBody {
     pub code: String,
 }
@@ -653,6 +656,7 @@ pub async fn totp_status(
 pub async fn totp_setup(
     State(s): State<AppState>,
     auth: Auth,
+    ApiJson(body): ApiJson<TotpSetupBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let existing = sqlx::query_scalar::<_, i64>("SELECT enabled FROM user_totp WHERE username=?")
         .bind(&auth.username)
@@ -662,6 +666,37 @@ pub async fn totp_setup(
         return Err(ApiError::bad(
             "Two-factor authentication is already enabled for this account",
         ));
+    }
+    if !valid_login_password(&body.password) {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "authentication_failed",
+            "Wrong password".into(),
+        ));
+    }
+    let response = helper::call(
+        &s,
+        HelperRequest::Authenticate {
+            username: auth.username.clone(),
+            password: body.password,
+            elevate: false,
+        },
+    )
+    .await;
+    let response = match response {
+        Ok(r) => r,
+        Err(mut e) => {
+            if e.1 == "authentication_failed" {
+                e.2 = "Wrong password".into();
+            }
+            s.audit(Some(&auth.username), "auth.2fa.setup", "", e.1)
+                .await?;
+            return Err(e);
+        }
+    };
+    let result = authentication_result(response)?;
+    if result.identity.username != auth.username {
+        return Err(authentication_failed());
     }
     let secret = totp::generate_secret();
     let uri = totp::otpauth_uri(&auth.username, &secret);

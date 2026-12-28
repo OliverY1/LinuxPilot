@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../services/api";
+import { ApiError, api } from "../services/api";
 import type { Metrics } from "../types/api";
 export function useLiveMetrics() {
   const client = useQueryClient(),
@@ -8,9 +8,21 @@ export function useLiveMetrics() {
   const current = useQuery({
     queryKey: ["metrics"],
     queryFn: () => api<Metrics | null>("/metrics"),
-    refetchInterval: live ? false : 5000,
+    refetchInterval: (query) => {
+      const err = query.state.error;
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403))
+        return false;
+      return live ? false : 5000;
+    },
   });
+  const authStopped =
+    current.error instanceof ApiError &&
+    (current.error.status === 401 || current.error.status === 403);
   useEffect(() => {
+    if (authStopped) {
+      setLive(false);
+      return;
+    }
     let stopped = false,
       socket: WebSocket | undefined,
       timer: ReturnType<typeof setTimeout>;
@@ -46,6 +58,6 @@ export function useLiveMetrics() {
       clearTimeout(timer);
       socket?.close();
     };
-  }, [client]);
+  }, [client, authStopped]);
   return { ...current, live };
 }

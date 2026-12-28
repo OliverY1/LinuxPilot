@@ -55,7 +55,7 @@ function validPackageName(name: string) {
   const baseOk =
     base.length >= 2 &&
     base.length <= 128 &&
-    /^[a-z0-9][a-z0-9+.-]+$/i.test(base) &&
+    /^[a-z0-9][a-z0-9+.-]+$/.test(base) &&
     /^[a-z0-9+.-]+$/.test(base.slice(1));
   const archOk = arch === null || /^[a-z0-9-]{1,32}$/.test(arch);
   return baseOk && archOk;
@@ -263,6 +263,7 @@ export function Packages() {
     [applied, setApplied] = useState(""),
     [detail, setDetail] = useState<string | null>(null),
     [install, setInstall] = useState(""),
+    [installFormError, setInstallFormError] = useState(""),
     [request, setRequest] = useState<TransactionRequest | null>(null),
     [sourceToggle, setSourceToggle] = useState<{
       source: AptSource;
@@ -882,28 +883,49 @@ export function Packages() {
       </section>
 
       {writable && (
-        <form
-          className="package-search"
-          onSubmit={(e: FormEvent) => {
-            e.preventDefault();
-            const names = parseNames(install);
-            if (names.length) start("install", names);
-          }}
-        >
-          <label className="search">
-            <Download size={16} />
-            <input
-              aria-label="Packages to install"
-              placeholder="Packages to install, for example htop"
-              value={install}
-              onChange={(e) => setInstall(e.target.value)}
-              maxLength={600}
-            />
-          </label>
-          <Button disabled={!parseNames(install).length}>
-            Preview install
-          </Button>
-        </form>
+        <>
+          <form
+            className="package-search"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              const names = parseNames(install);
+              if (!names.length) return;
+              if (names.length > 20) {
+                setInstallFormError(
+                  "Specify at most 20 packages per transaction.",
+                );
+                return;
+              }
+              const invalid = names.find((n) => !validPackageName(n));
+              if (invalid) {
+                setInstallFormError(
+                  `Invalid package name "${invalid}". Enter valid Debian package names (for example htop or libc6:amd64).`,
+                );
+                return;
+              }
+              setInstallFormError("");
+              start("install", names);
+            }}
+          >
+            <label className="search">
+              <Download size={16} />
+              <input
+                aria-label="Packages to install"
+                placeholder="Packages to install, for example htop"
+                value={install}
+                onChange={(e) => {
+                  setInstall(e.target.value);
+                  if (installFormError) setInstallFormError("");
+                }}
+                maxLength={600}
+              />
+            </label>
+            <Button disabled={!parseNames(install).length}>
+              Preview install
+            </Button>
+          </form>
+          {installFormError && <Notice kind="error">{installFormError}</Notice>}
+        </>
       )}
 
       <form
@@ -1243,6 +1265,7 @@ export function TransactionDialog({
     [disablingFile, setDisablingFile] = useState<string | null>(null),
     [error, setError] = useState("");
   const output = useRef<HTMLPreElement>(null);
+  const requestGen = useRef(0);
   const previewed = !!request && PREVIEWED.includes(request.action);
   const preview = useQuery({
     queryKey: ["package-preview", request],
@@ -1305,10 +1328,12 @@ export function TransactionDialog({
     };
   }, [jobId, finished, client]);
   useEffect(() => {
+    requestGen.current += 1;
     if (!request) {
       setJobId(null);
       setError("");
       setBusy(false);
+      setDisablingFile(null);
     }
   }, [request]);
   useEffect(() => {
@@ -1332,6 +1357,7 @@ export function TransactionDialog({
 
   async function apply() {
     if (!request) return;
+    const gen = requestGen.current;
     setBusy(true);
     setError("");
     try {
@@ -1344,16 +1370,21 @@ export function TransactionDialog({
         },
         confirmed: true,
       });
+      if (requestGen.current !== gen) return;
       setJobId(started.job_id);
     } catch (e) {
+      if (requestGen.current !== gen) return;
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (requestGen.current === gen) {
+        setBusy(false);
+      }
     }
   }
 
   async function disableSourceAndRetry(file: string) {
     if (!request) return;
+    const gen = requestGen.current;
     setDisablingFile(file);
     setError("");
     try {
@@ -1366,6 +1397,7 @@ export function TransactionDialog({
         confirmed: true,
       });
       await client.invalidateQueries({ queryKey: ["package-sources"] });
+      if (requestGen.current !== gen) return;
       const started = await mutate<{ job_id: string }>("/operations/async", {
         operation: {
           operation: "packages",
@@ -1375,11 +1407,15 @@ export function TransactionDialog({
         },
         confirmed: true,
       });
+      if (requestGen.current !== gen) return;
       setJobId(started.job_id);
     } catch (e) {
+      if (requestGen.current !== gen) return;
       setError((e as Error).message);
     } finally {
-      setDisablingFile(null);
+      if (requestGen.current === gen) {
+        setDisablingFile(null);
+      }
     }
   }
 

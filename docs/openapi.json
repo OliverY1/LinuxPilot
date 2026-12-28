@@ -2218,7 +2218,7 @@
       "name": "MIT"
     },
     "title": "LinuxPilot API",
-    "version": "1.0.0"
+    "version": "1.0.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2394,7 +2394,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Generate a pending TOTP secret and otpauth provisioning URI"
+        "summary": "Verify Linux password and generate a pending TOTP secret and otpauth provisioning URI"
       }
     },
     "/auth/administrative": {

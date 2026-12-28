@@ -312,16 +312,53 @@ pub fn router(s: AppState) -> Router {
         .route("/healthz", get(crate::api::healthz))
         .nest("/api/v1", api);
     for route in SPA_ROUTES {
-        app = app.route_service(route, ServeFile::new(&index_html));
+        app = app
+            .route_service(route, ServeFile::new(&index_html))
+            .route_service(&format!("{route}/"), ServeFile::new(&index_html));
     }
     app.fallback_service(web)
         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .with_state(s)
 }
+async fn charge_rate_limit(
+    limits: &Mutex<HashMap<String, (Instant, u32)>>,
+    key: String,
+    max_requests: u32,
+) -> Result<Instant, (u64, &'static str)> {
+    let mut map = limits.lock().await;
+    if map.len() >= 10000 {
+        map.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(60));
+    }
+    if map.len() >= 10000 && !map.contains_key(&key) {
+        return Err((60u64, "Try again later"));
+    }
+    let item = map.entry(key).or_insert((Instant::now(), 0));
+    if item.0.elapsed() >= Duration::from_secs(60) {
+        *item = (Instant::now(), 0);
+    }
+    let window_start = item.0;
+    item.1 += 1;
+    if item.1 > max_requests {
+        let remaining = 60u64.saturating_sub(item.0.elapsed().as_secs()).max(1);
+        Err((remaining, "Too many requests; try again in a minute"))
+    } else {
+        Ok(window_start)
+    }
+}
+
+fn rate_limit_response(retry_after: u64, msg: &str) -> Response {
+    let mut r = ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited", msg.into()).into_response();
+    r.headers_mut().insert(
+        header::RETRY_AFTER,
+        retry_after.to_string().parse().unwrap(),
+    );
+    r
+}
+
 async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
-    let mut auth_limit_key: Option<String> = None;
+    let mut auth_limit_refund: Option<(String, String, Instant)> = None;
     let mut response = if path.starts_with("/api/") {
         let peer_ip = req
             .extensions()
@@ -338,65 +375,24 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
             .map(|parts| parts.join(", "));
         let ip = s.config.resolve_client_ip(peer_ip, xff_joined.as_deref());
         let login = path == "/api/v1/auth/login";
-        // All endpoints taking a Linux password share the strict brute-force budget.
-        let password_attempt = login
-            || (path == "/api/v1/auth/administrative" && req.method() == Method::POST)
-            || (path == "/api/v1/auth/2fa/disable" && req.method() == Method::POST);
-        // 6-digit TOTP verification endpoints get their own strict OTP budget.
-        let totp_attempt = req.method() == Method::POST
-            && matches!(
-                path.as_str(),
-                "/api/v1/auth/2fa/confirm" | "/api/v1/auth/2fa/recovery-codes"
-            );
-        let (bucket, max_requests) = if password_attempt {
-            ("auth", 8u32)
-        } else if totp_attempt {
-            ("totp", 10u32)
-        } else {
-            ("api", 600u32)
-        };
-        let key = format!("{bucket}:{ip}");
-        if login {
-            auth_limit_key = Some(key.clone());
-        }
-        let mut limits = s.limits.lock().await;
-        if limits.len() >= 10000 {
-            limits.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(60));
-        }
-        let rate_limited = if limits.len() >= 10000 && !limits.contains_key(&key) {
-            Some((60u64, "Try again later"))
-        } else {
-            let item = limits.entry(key).or_insert((Instant::now(), 0));
-            if item.0.elapsed() >= Duration::from_secs(60) {
-                *item = (Instant::now(), 0);
-            }
-            item.1 += 1;
-            if item.1 > max_requests {
-                let remaining = 60u64.saturating_sub(item.0.elapsed().as_secs()).max(1);
-                Some((remaining, "Too many requests; try again in a minute"))
-            } else {
-                None
-            }
-        };
-        drop(limits);
-        if let Some((retry_after, msg)) = rate_limited {
-            let mut r =
-                ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited", msg.into()).into_response();
-            r.headers_mut().insert(
-                header::RETRY_AFTER,
-                retry_after.to_string().parse().unwrap(),
-            );
-            r
-        } else if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        let state_changing = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+
+        // Reject cross-origin and unauthenticated/missing-CSRF state-changing
+        // requests BEFORE charging strict auth/totp rate-limit buckets so an
+        // untrusted origin or unauthenticated caller cannot lock out valid users.
+        let mut pre_error: Option<Response> = None;
+        if state_changing {
             if req.headers().get("origin").and_then(|v| v.to_str().ok())
                 != Some(&s.config.public_origin)
             {
-                ApiError(
-                    StatusCode::FORBIDDEN,
-                    "invalid_origin",
-                    "Request origin is not permitted".into(),
-                )
-                .into_response()
+                pre_error = Some(
+                    ApiError(
+                        StatusCode::FORBIDDEN,
+                        "invalid_origin",
+                        "Request origin is not permitted".into(),
+                    )
+                    .into_response(),
+                );
             } else if !login {
                 match auth::from_headers(&s, req.headers()).await {
                     Ok(a)
@@ -406,33 +402,84 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or(""),
                             &a.csrf,
-                        ) =>
-                    {
-                        next.run(req).await
+                        ) => {}
+                    Ok(_) => {
+                        pre_error = Some(
+                            ApiError(
+                                StatusCode::FORBIDDEN,
+                                "invalid_csrf",
+                                "CSRF token is missing or invalid".into(),
+                            )
+                            .into_response(),
+                        );
                     }
-                    Ok(_) => ApiError(
-                        StatusCode::FORBIDDEN,
-                        "invalid_csrf",
-                        "CSRF token is missing or invalid".into(),
-                    )
-                    .into_response(),
-                    Err(e) => e.into_response(),
+                    Err(e) => {
+                        pre_error = Some(e.into_response());
+                    }
                 }
+            }
+        }
+
+        if let Some(err_resp) = pre_error {
+            // Still bound abuse with the general per-IP bucket without touching auth/totp.
+            if let Err((retry_after, msg)) =
+                charge_rate_limit(&s.limits, format!("api:{ip}"), 600).await
+            {
+                rate_limit_response(retry_after, msg)
             } else {
-                next.run(req).await
+                err_resp
             }
         } else {
-            next.run(req).await
+            // All endpoints taking a Linux password share the strict brute-force budget.
+            let password_attempt = login
+                || (req.method() == Method::POST
+                    && matches!(
+                        path.as_str(),
+                        "/api/v1/auth/administrative"
+                            | "/api/v1/auth/2fa/setup"
+                            | "/api/v1/auth/2fa/disable"
+                    ));
+            // 6-digit TOTP verification endpoints get their own strict OTP budget.
+            let totp_attempt = req.method() == Method::POST
+                && matches!(
+                    path.as_str(),
+                    "/api/v1/auth/2fa/confirm" | "/api/v1/auth/2fa/recovery-codes"
+                );
+            let (bucket, max_requests) = if password_attempt {
+                ("auth", 8u32)
+            } else if totp_attempt {
+                ("totp", 10u32)
+            } else {
+                ("api", 600u32)
+            };
+            let key = format!("{bucket}:{ip}");
+            match charge_rate_limit(&s.limits, key.clone(), max_requests).await {
+                Err((retry_after, msg)) => rate_limit_response(retry_after, msg),
+                Ok(window_start) => {
+                    if login {
+                        auth_limit_refund =
+                            Some((key, format!("totp_challenge:{ip}"), window_start));
+                    }
+                    next.run(req).await
+                }
+            }
         }
     } else {
         next.run(req).await
     };
-    if let Some(key) = auth_limit_key
+    if let Some((auth_key, challenge_key, window_start)) = auth_limit_refund
         && response.extensions().get::<RefundAuthLimit>().is_some()
     {
-        let mut limits = s.limits.lock().await;
-        if let Some(item) = limits.get_mut(&key) {
-            item.1 = item.1.saturating_sub(1);
+        // Cap refunds via a dedicated challenge bucket (max 8/min) and only
+        // refund within the exact window that was charged, preventing unlimited
+        // PAM probes or cross-window slot corruption.
+        if charge_rate_limit(&s.limits, challenge_key, 8).await.is_ok() {
+            let mut limits = s.limits.lock().await;
+            if let Some(item) = limits.get_mut(&auth_key)
+                && item.0 == window_start
+            {
+                item.1 = item.1.saturating_sub(1);
+            }
         }
     }
     apply_security_headers(&mut response, &path, s.config.secure_cookies);

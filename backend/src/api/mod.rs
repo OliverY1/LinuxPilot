@@ -197,12 +197,23 @@ pub struct PackagePreviewRequest {
     pub packages: Vec<String>,
 }
 pub async fn package_preview(
+    State(s): State<AppState>,
     a: Auth,
     ApiJson(body): ApiJson<PackagePreviewRequest>,
 ) -> ApiResult<Json<Value>> {
     a.require("packages.read")?;
+    let extra_protected: Vec<String> = match helper::call(&s, HelperRequest::Status).await {
+        Ok(resp) => resp
+            .data
+            .and_then(|d| d["protected_packages"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
     Ok(Json(
-        inventory::package_preview(&body.action, &body.packages).await?,
+        inventory::package_preview(&body.action, &body.packages, &extra_protected).await?,
     ))
 }
 pub async fn user_ssh_keys(

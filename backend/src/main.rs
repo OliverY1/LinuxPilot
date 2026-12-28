@@ -132,9 +132,63 @@ fn print_usage() {
     ));
 }
 
+fn next_flag_value<'a>(
+    args: &'a [String],
+    i: usize,
+    flag: &str,
+    hint: &str,
+) -> anyhow::Result<&'a str> {
+    let val = args
+        .get(i + 1)
+        .map(String::as_str)
+        .ok_or_else(|| anyhow::anyhow!("{flag} needs {hint}"))?;
+    anyhow::ensure!(
+        !val.starts_with("--"),
+        "{flag} needs {hint}, got flag '{val}'"
+    );
+    Ok(val)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Handle --check-config regardless of whether --config precedes or follows it.
+    if args.iter().any(|a| a == "--check-config")
+        && !matches!(args.first().map(String::as_str), Some("backup" | "restore"))
+    {
+        if args.iter().any(|a| a == "--help" || a == "-h") {
+            write_stdout_line("Usage: linuxpilot --check-config [--config FILE]")?;
+            return Ok(());
+        }
+        let mut config_file: Option<std::path::PathBuf> = None;
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--check-config" => i += 1,
+                "--config" => {
+                    let path = next_flag_value(&args, i, "--config", "a file")?;
+                    anyhow::ensure!(config_file.is_none(), "--config specified more than once");
+                    config_file = Some(path.into());
+                    i += 2;
+                }
+                other => anyhow::bail!(
+                    "Unknown argument '{other}'. Usage: linuxpilot --check-config [--config FILE]"
+                ),
+            }
+        }
+        let cfg = match &config_file {
+            Some(p) => Config::load_file(p)?,
+            None => Config::default(),
+        };
+        println!(
+            "Configuration OK: bind={} public_origin={} trusted_proxies={} log_format={}",
+            cfg.bind,
+            cfg.public_origin,
+            cfg.trusted_proxies.len(),
+            cfg.log_format.as_str()
+        );
+        return Ok(());
+    }
     match args.first().map(String::as_str) {
         Some("--help" | "-h") => {
             print_usage();
@@ -147,31 +201,6 @@ async fn main() -> anyhow::Result<()> {
         Some("--print-openapi") => {
             let doc = serde_json::to_string_pretty(&linuxpilot::modules::openapi::document())?;
             write_stdout_line(&doc)?;
-            return Ok(());
-        }
-        Some("--check-config") => {
-            let cfg = match args.get(1).map(String::as_str) {
-                None => Config::default(),
-                Some("--help" | "-h") => {
-                    write_stdout_line("Usage: linuxpilot --check-config [--config FILE]")?;
-                    return Ok(());
-                }
-                Some("--config") => {
-                    let path = args
-                        .get(2)
-                        .ok_or_else(|| anyhow::anyhow!("--config needs a file"))?;
-                    anyhow::ensure!(args.len() == 3, "Unexpected extra arguments");
-                    Config::load_file(std::path::Path::new(path))?
-                }
-                _ => anyhow::bail!("Usage: linuxpilot --check-config [--config FILE]"),
-            };
-            println!(
-                "Configuration OK: bind={} public_origin={} trusted_proxies={} log_format={}",
-                cfg.bind,
-                cfg.public_origin,
-                cfg.trusted_proxies.len(),
-                cfg.log_format.as_str()
-            );
             return Ok(());
         }
         Some("backup") => {
@@ -191,16 +220,12 @@ async fn main() -> anyhow::Result<()> {
             while i < args.len() {
                 match args[i].as_str() {
                     "--config" => {
-                        let p = args
-                            .get(i + 1)
-                            .ok_or_else(|| anyhow::anyhow!("--config needs a file"))?;
+                        let p = next_flag_value(&args, i, "--config", "a file")?;
                         config_file = Some(p.into());
                         i += 2;
                     }
                     "--output" => {
-                        let p = args
-                            .get(i + 1)
-                            .ok_or_else(|| anyhow::anyhow!("--output needs a file path"))?;
+                        let p = next_flag_value(&args, i, "--output", "a file path")?;
                         output = Some(p.into());
                         i += 2;
                     }
@@ -251,16 +276,12 @@ async fn main() -> anyhow::Result<()> {
             while i < args.len() {
                 match args[i].as_str() {
                     "--config" => {
-                        let p = args
-                            .get(i + 1)
-                            .ok_or_else(|| anyhow::anyhow!("--config needs a file"))?;
+                        let p = next_flag_value(&args, i, "--config", "a file")?;
                         config_file = Some(p.into());
                         i += 2;
                     }
                     "--input" => {
-                        let p = args
-                            .get(i + 1)
-                            .ok_or_else(|| anyhow::anyhow!("--input needs a backup file path"))?;
+                        let p = next_flag_value(&args, i, "--input", "a backup file path")?;
                         input = Some(p.into());
                         i += 2;
                     }

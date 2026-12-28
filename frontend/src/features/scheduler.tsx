@@ -135,10 +135,8 @@ export function Scheduler() {
       );
       return;
     }
-    const args = editing.argsText
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const args =
+      editing.argsText.length === 0 ? [] : editing.argsText.split("\n");
     const working_dir = spec.working_dir?.trim() || null;
 
     setSaving(true);

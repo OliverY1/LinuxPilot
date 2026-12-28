@@ -6,9 +6,16 @@
 //! sandbox, we run each fixed OS binary as a short-lived transient unit via
 //! `systemd-run --wait --pipe --quiet --property=PrivateNetwork=yes`.
 use crate::authorization::Policy;
-use linuxpilot_shared::{StorageMountAction, is_protected_mount_target, valid_mount_target};
+use linuxpilot_shared::{
+    StorageMountAction, is_protected_mount_target, unescape_fstab_field, valid_mount_target,
+};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, process::Command};
 
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
@@ -19,14 +26,7 @@ const UMOUNT: &str = "/usr/bin/umount";
 const FSTRIM: &str = "/usr/sbin/fstrim";
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_SMART_DISKS: usize = 16;
-
-fn unescape_fstab_field(field: &str) -> String {
-    field
-        .replace("\\040", " ")
-        .replace("\\011", "\t")
-        .replace("\\012", "\n")
-        .replace("\\134", "\\")
-}
+const SMART_TOTAL_BUDGET: Duration = Duration::from_secs(15);
 
 /// Parse `/etc/fstab` into structured entries (skipping comments and blank lines).
 pub fn parse_fstab(content: &str) -> Vec<Value> {
@@ -97,7 +97,7 @@ pub fn parse_proc_mounts(content: &str) -> Vec<Value> {
         "squashfs",
     ];
     let mut rows = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for line in content.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() < 4 {
@@ -110,18 +110,23 @@ pub fn parse_proc_mounts(content: &str) -> Vec<Value> {
         if VIRTUAL_FS.contains(&fstype) || target.starts_with("/snap/") {
             continue;
         }
-        if !seen.insert(target.clone()) {
-            continue;
-        }
         let read_only = options.split(',').any(|opt| opt == "ro");
-        rows.push(json!({
+        let row = json!({
             "source": source,
             "target": target,
             "fstype": fstype,
             "options": options,
             "read_only": read_only,
             "protected": is_protected_mount_target(&target),
-        }));
+        });
+        // Linux appends newer stacked mounts at the end of `/proc/mounts`,
+        // so keep the topmost active mount for a given mountpoint.
+        if let Some(&idx) = seen.get(&target) {
+            rows[idx] = row;
+        } else {
+            seen.insert(target, rows.len());
+            rows.push(row);
+        }
     }
     rows
 }
@@ -318,7 +323,13 @@ async fn run_direct(
         let stderr = r2?;
         let status = child.wait().await?;
         let code = status.code().unwrap_or(-1);
-        let combined = if stdout.is_empty() { stderr } else { stdout };
+        let combined = if code == 0 {
+            if stdout.is_empty() { stderr } else { stdout }
+        } else if stderr.is_empty() {
+            stdout
+        } else {
+            stderr
+        };
         Ok::<_, anyhow::Error>((code, String::from_utf8_lossy(&combined).to_string()))
     })
     .await;
@@ -389,19 +400,37 @@ pub async fn status(policy: &Policy) -> anyhow::Result<Value> {
     let smart_available = Path::new(SMARTCTL).is_file();
     let mut smart = Vec::new();
     if smart_available {
-        for dev in physical_disk_paths(&lsblk_json) {
-            if let Ok((_code, raw)) = run_transient(
-                SMARTCTL,
-                &["-H", "-A", "-i", "-j", "--", &dev],
-                Duration::from_secs(8),
-                true,
-            )
-            .await
-                && let Some(entry) = parse_smartctl_json(&dev, &raw)
-            {
-                smart.push(entry);
+        let disks = physical_disk_paths(&lsblk_json);
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, dev) in disks.into_iter().enumerate() {
+            let sem = sem.clone();
+            set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (idx, None);
+                };
+                let entry = run_transient(
+                    SMARTCTL,
+                    &["-H", "-A", "-i", "-j", "--", &dev],
+                    Duration::from_secs(8),
+                    true,
+                )
+                .await
+                .ok()
+                .and_then(|(_code, raw)| parse_smartctl_json(&dev, &raw));
+                (idx, entry)
+            });
+        }
+        let deadline = tokio::time::Instant::now() + SMART_TOTAL_BUDGET;
+        let mut indexed: Vec<(usize, Value)> = Vec::new();
+        while let Ok(Some(res)) = tokio::time::timeout_at(deadline, set.join_next()).await {
+            if let Ok((idx, Some(entry))) = res {
+                indexed.push((idx, entry));
             }
         }
+        set.abort_all();
+        indexed.sort_by_key(|(idx, _)| *idx);
+        smart = indexed.into_iter().map(|(_, entry)| entry).collect();
     }
 
     Ok(json!({
@@ -597,5 +626,29 @@ proc /proc proc rw,nosuid 0 0
             ]
         });
         assert_eq!(physical_disk_paths(&lsblk), ["/dev/nvme0n1", "/dev/sda"]);
+    }
+
+    #[test]
+    fn unescapes_fstab_octal_sequences_in_single_pass() {
+        assert_eq!(unescape_fstab_field("/mnt/data\\040vol"), "/mnt/data vol");
+        assert_eq!(unescape_fstab_field("/mnt/a\\134040b"), "/mnt/a\\040b");
+        assert_eq!(unescape_fstab_field("/mnt/tab\\011sep"), "/mnt/tab\tsep");
+        assert_eq!(
+            unescape_fstab_field("/mnt/bs\\134\\134end"),
+            "/mnt/bs\\\\end"
+        );
+    }
+
+    #[test]
+    fn parse_proc_mounts_keeps_topmost_stacked_mount() {
+        let mounts = "\
+/dev/sdb1 /mnt/data ext4 rw,relatime 0 0
+/dev/sdc1 /mnt/data xfs ro,noatime 0 0
+";
+        let rows = parse_proc_mounts(mounts);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["source"], "/dev/sdc1");
+        assert_eq!(rows[0]["fstype"], "xfs");
+        assert_eq!(rows[0]["read_only"], true);
     }
 }

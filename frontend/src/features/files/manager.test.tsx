@@ -435,6 +435,8 @@ describe("file manager", () => {
     const modeRecursive = within(modeDialog).getByRole("checkbox", {
       name: /Apply recursively/,
     });
+    expect(modeRecursive).not.toBeChecked();
+    fireEvent.click(modeRecursive);
     expect(modeRecursive).toBeChecked();
     fireEvent.click(
       within(modeDialog).getByRole("button", { name: "Review change" }),
@@ -471,9 +473,12 @@ describe("file manager", () => {
     const ownerDialog = await screen.findByRole("dialog", {
       name: "Change owner",
     });
-    expect(
-      within(ownerDialog).getByRole("checkbox", { name: /Apply recursively/ }),
-    ).toBeChecked();
+    const ownerRecursive = within(ownerDialog).getByRole("checkbox", {
+      name: /Apply recursively/,
+    });
+    expect(ownerRecursive).not.toBeChecked();
+    fireEvent.click(ownerRecursive);
+    expect(ownerRecursive).toBeChecked();
     fireEvent.click(
       within(ownerDialog).getByRole("button", { name: "Review change" }),
     );
@@ -513,6 +518,8 @@ describe("file manager", () => {
     const aclRecursive = await within(aclDialog).findByRole("checkbox", {
       name: /Apply recursively/,
     });
+    expect(aclRecursive).not.toBeChecked();
+    fireEvent.click(aclRecursive);
     expect(aclRecursive).toBeChecked();
     fireEvent.click(
       within(aclDialog).getByRole("button", { name: "Review ACL change" }),
@@ -537,14 +544,14 @@ describe("file manager", () => {
               subject: null,
               read: true,
               write: true,
-              execute: true,
+              execute: false,
             },
             {
               subject_type: "group",
               subject: null,
               read: true,
               write: false,
-              execute: true,
+              execute: false,
             },
             {
               subject_type: "other",

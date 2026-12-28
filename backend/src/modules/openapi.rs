@@ -961,7 +961,7 @@ pub fn document() -> Value {
     );
     paths.insert(
         "/auth/2fa/setup".into(),
-        json!({ "post": op("Generate a pending TOTP secret and otpauth provisioning URI", None, true) }),
+        json!({ "post": op("Verify Linux password and generate a pending TOTP secret and otpauth provisioning URI", None, true) }),
     );
     paths.insert(
         "/auth/2fa/confirm".into(),

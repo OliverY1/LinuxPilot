@@ -18,9 +18,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsStr,
+    ffi::{CString, OsStr},
     io::{Read, Write},
-    os::fd::AsRawFd,
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::ffi::OsStrExt,
+    },
     path::{Component, Path},
     process::Stdio,
 };
@@ -296,16 +299,24 @@ struct Kept {
     gid: u32,
     acl: Option<Vec<u8>>,
 }
-/// Writes `data` to `name`. A new file, or a symlink, is written atomically
-/// with mode 0600. An existing regular file keeps its permission bits, owner,
-/// group and access ACL: it is replaced atomically when LinuxPilot owns it
-/// and can keep its group, and otherwise written in place, which needs write
-/// access to the file itself.
+/// Writes `data` to `name`. A new file is written atomically with mode 0600.
+/// Symlinks and non-regular files are refused consistently with home/root
+/// scopes. An existing regular file keeps its permission bits, owner, group and
+/// access ACL: it is replaced atomically when LinuxPilot owns it and can keep
+/// its group, and otherwise written in place (refusing hard-linked files),
+/// which needs write access to the file itself.
 fn write_preserving(parent: &cap_std::fs::Dir, name: &OsStr, data: &[u8]) -> ApiResult<()> {
     use cap_std::fs::MetadataExt;
     let meta = match parent.symlink_metadata(name) {
+        Ok(m) if m.is_symlink() => {
+            return Err(ApiError::bad("Refusing to overwrite a symbolic link"));
+        }
         Ok(m) if m.is_file() => m,
-        _ => return Ok(atomic_write_bytes(parent, name, data)?),
+        Ok(_) => return Err(ApiError::bad("Only regular files are supported")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(atomic_write_bytes(parent, name, data)?);
+        }
+        Err(e) => return Err(e.into()),
     };
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let acl_read = match parent.open_with(name, OpenOptions::new().read(true).custom_flags(flags)) {
@@ -345,6 +356,11 @@ fn write_preserving(parent: &cap_std::fs::Dir, name: &OsStr, data: &[u8]) -> Api
             Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES)) => {}
             Err(e) => return Err(e.into()),
         }
+    }
+    if meta.nlink() > 1 {
+        return Err(ApiError::bad(
+            "Refusing in-place overwrite of a hard-linked file owned by another account",
+        ));
     }
     let mut file = parent
         .open_with(name, OpenOptions::new().write(true).custom_flags(flags))
@@ -521,7 +537,7 @@ pub async fn write(
         ));
     }
     if let Some(expected) = &body.expected_sha256 {
-        let current = open_regular_bytes(&parent, name, MAX_TEXT_BYTES, false).map_err(|_| {
+        let current = open_regular_bytes(&parent, name, MAX_TEXT_BYTES, true).map_err(|_| {
             conflict(
                 "edit_conflict",
                 "The target changed or was removed on disk. Reload before saving.",
@@ -596,53 +612,87 @@ pub struct MoveOrCopy {
     #[serde(default)]
     pub scope: FileScope,
 }
+fn rename_noreplace(
+    from_parent: &cap_std::fs::Dir,
+    from_name: &OsStr,
+    to_parent: &cap_std::fs::Dir,
+    to_name: &OsStr,
+) -> ApiResult<()> {
+    let from_c = CString::new(from_name.as_bytes()).map_err(|_| ApiError::bad("Invalid path"))?;
+    let to_c = CString::new(to_name.as_bytes()).map_err(|_| ApiError::bad("Invalid path"))?;
+    // SAFETY: Both descriptors are valid open directory FDs and both names are NUL-terminated.
+    let rc = unsafe {
+        libc::renameat2(
+            from_parent.as_fd().as_raw_fd(),
+            from_c.as_ptr(),
+            to_parent.as_fd().as_raw_fd(),
+            to_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EEXIST) => Err(conflict(
+            "file_exists",
+            "Destination already exists inside the file root",
+        )),
+        Some(libc::ENOSYS | libc::EINVAL) => {
+            if to_parent.symlink_metadata(to_name).is_ok() {
+                return Err(conflict(
+                    "file_exists",
+                    "Destination already exists inside the file root",
+                ));
+            }
+            from_parent.rename(from_name, to_parent, to_name)?;
+            Ok(())
+        }
+        _ => Err(err.into()),
+    }
+}
 pub async fn rename_entry(
     State(s): State<AppState>,
     a: Auth,
     ApiJson(body): ApiJson<MoveOrCopy>,
 ) -> ApiResult<Json<Value>> {
     a.require("files.write")?;
-    if !body.confirmed || body.from == body.to {
+    let norm_from = normalize_relative_path(&body.from)?;
+    let norm_to = normalize_relative_path(&body.to)?;
+    if !body.confirmed || norm_from == norm_to {
         return Err(ApiError::bad(
             "Confirm the rename or move with distinct source and target paths",
         ));
     }
     if matches!(body.scope, FileScope::Home | FileScope::Root) {
-        validate(&body.from)?;
-        validate(&body.to)?;
         let res = call_scoped_helper(
             &s,
             &a,
             body.scope,
             UserFsAction::Rename {
-                from: body.from.clone(),
-                to: body.to.clone(),
+                from: norm_from.clone(),
+                to: norm_to.clone(),
             },
         )
         .await?;
         s.audit(
             Some(&a.username),
             "files.rename",
-            &format!("{}:{} -> {}", body.scope.as_str(), body.from, body.to),
+            &format!("{}:{} -> {}", body.scope.as_str(), norm_from, norm_to),
             "success",
         )
         .await?;
         return Ok(Json(res));
     }
-    let (from_parent, from_name) = split_parent_and_name(&s, &body.from)?;
-    let (to_parent, to_name) = split_parent_and_name(&s, &body.to)?;
+    let (from_parent, from_name) = split_parent_and_name(&s, &norm_from)?;
+    let (to_parent, to_name) = split_parent_and_name(&s, &norm_to)?;
     from_parent.symlink_metadata(from_name)?;
-    if to_parent.symlink_metadata(to_name).is_ok() {
-        return Err(conflict(
-            "file_exists",
-            "Destination already exists inside the file root",
-        ));
-    }
-    from_parent.rename(from_name, &to_parent, to_name)?;
+    rename_noreplace(&from_parent, from_name, &to_parent, to_name)?;
     s.audit(
         Some(&a.username),
         "files.rename",
-        &format!("{} -> {}", body.from, body.to),
+        &format!("{norm_from} -> {norm_to}"),
         "success",
     )
     .await?;
@@ -654,35 +704,35 @@ pub async fn copy_entry(
     ApiJson(body): ApiJson<MoveOrCopy>,
 ) -> ApiResult<Json<Value>> {
     a.require("files.write")?;
-    if !body.confirmed || body.from == body.to {
+    let norm_from = normalize_relative_path(&body.from)?;
+    let norm_to = normalize_relative_path(&body.to)?;
+    if !body.confirmed || norm_from == norm_to {
         return Err(ApiError::bad(
             "Confirm the copy with distinct source and target paths",
         ));
     }
     if matches!(body.scope, FileScope::Home | FileScope::Root) {
-        validate(&body.from)?;
-        validate(&body.to)?;
         let res = call_scoped_helper(
             &s,
             &a,
             body.scope,
             UserFsAction::Copy {
-                from: body.from.clone(),
-                to: body.to.clone(),
+                from: norm_from.clone(),
+                to: norm_to.clone(),
             },
         )
         .await?;
         s.audit(
             Some(&a.username),
             "files.copy",
-            &format!("{}:{} -> {}", body.scope.as_str(), body.from, body.to),
+            &format!("{}:{} -> {}", body.scope.as_str(), norm_from, norm_to),
             "success",
         )
         .await?;
         return Ok(Json(res));
     }
-    let (from_parent, from_name) = split_parent_and_name(&s, &body.from)?;
-    let (to_parent, to_name) = split_parent_and_name(&s, &body.to)?;
+    let (from_parent, from_name) = split_parent_and_name(&s, &norm_from)?;
+    let (to_parent, to_name) = split_parent_and_name(&s, &norm_to)?;
     if to_parent.symlink_metadata(to_name).is_ok() {
         return Err(conflict(
             "file_exists",
@@ -694,7 +744,7 @@ pub async fn copy_entry(
     s.audit(
         Some(&a.username),
         "files.copy",
-        &format!("{} -> {}", body.from, body.to),
+        &format!("{norm_from} -> {norm_to}"),
         "success",
     )
     .await?;
