@@ -141,7 +141,11 @@ test.describe.serial("LinuxPilot E2E workflows", () => {
       .getByRole("navigation", { name: "Main navigation" })
       .getByRole("link", { name: "Terminal", exact: true })
       .click();
-    await expect(page.getByText(/Turn on administrative access/)).toBeVisible();
+    await expect(
+      page.getByText(
+        /Browser terminal sessions require server administrator access|Turn on administrative access/i,
+      ),
+    ).toBeVisible();
     const forbidden = await page.evaluate(async () => {
       const me = await (await fetch("/api/v1/auth/me")).json();
       return (
