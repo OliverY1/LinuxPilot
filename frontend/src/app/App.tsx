@@ -97,6 +97,7 @@ function Session() {
     return (
       <AuthPage
         helperAvailable={status.data?.helper_available ?? true}
+        adminGroup={status.data?.admin_group ?? "sudo"}
         onSuccess={refresh}
       />
     );

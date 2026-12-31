@@ -164,25 +164,29 @@ pub async fn packages(a: Auth, ApiQuery(q): ApiQuery<Search>) -> ApiResult<Json<
 pub async fn package_updates(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> {
     a.require("packages.read")?;
     let mut status = inventory::package_updates().await?;
-    status["management"] = json!(helper::package_management(&s).await);
+    let available = status["available"].as_bool().unwrap_or(true);
+    status["management"] = json!(available && helper::package_management(&s).await);
     Ok(Json(status))
 }
 pub async fn package_holds(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> {
     a.require("packages.read")?;
     let mut data = inventory::package_holds().await?;
-    data["management"] = json!(helper::package_management(&s).await);
+    let installed = data["installed"].as_bool().unwrap_or(false);
+    data["management"] = json!(installed && helper::package_management(&s).await);
     Ok(Json(data))
 }
 pub async fn unattended_upgrades(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> {
     a.require("packages.read")?;
     let mut data = inventory::unattended_upgrades().await?;
-    data["management"] = json!(helper::package_management(&s).await);
+    let installed = data["installed"].as_bool().unwrap_or(false);
+    data["management"] = json!(installed && helper::package_management(&s).await);
     Ok(Json(data))
 }
 pub async fn package_sources(State(s): State<AppState>, a: Auth) -> ApiResult<Json<Value>> {
     a.require("packages.read")?;
     let mut data = inventory::package_sources().await?;
-    data["management"] = json!(helper::package_management(&s).await);
+    let available = std::path::Path::new("/usr/bin/apt-get").is_file();
+    data["management"] = json!(available && helper::package_management(&s).await);
     Ok(Json(data))
 }
 pub async fn package_detail(a: Auth, Path(name): Path<String>) -> ApiResult<Json<Value>> {

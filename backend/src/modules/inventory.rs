@@ -312,6 +312,14 @@ pub async fn storage() -> ApiResult<Value> {
     }))
 }
 pub async fn packages(search: &str) -> ApiResult<Value> {
+    if !Path::new("/usr/bin/dpkg-query").is_file() {
+        return Ok(json!({
+            "available": false,
+            "packages": [],
+            "total": 0,
+            "limit": 500,
+        }));
+    }
     let data = command(
         "/usr/bin/dpkg-query",
         &[
@@ -332,7 +340,12 @@ pub async fn packages(search: &str) -> ApiResult<Value> {
         })
         .collect();
     let count = all.len();
-    Ok(json!({"packages":all.into_iter().take(500).collect::<Vec<_>>(),"total":count,"limit":500}))
+    Ok(json!({
+        "available": true,
+        "packages": all.into_iter().take(500).collect::<Vec<_>>(),
+        "total": count,
+        "limit": 500,
+    }))
 }
 pub fn parse_apt_sim_updates(data: &str) -> Vec<Value> {
     data.lines()
@@ -534,6 +547,21 @@ pub async fn package_preview(
     }))
 }
 pub async fn package_updates() -> ApiResult<Value> {
+    let (reboot_required, reboot_packages) = reboot_state(Path::new("/run"));
+    if !Path::new("/usr/bin/apt-get").is_file() {
+        return Ok(json!({
+            "available": false,
+            "updates": [],
+            "total": 0,
+            "security_count": 0,
+            "source": "unavailable (APT is not installed on this distribution)",
+            "lists_updated": null,
+            "reboot_required": reboot_required,
+            "reboot_packages": reboot_packages,
+            "interrupted": false,
+            "error": null,
+        }));
+    }
     // The state below is reported even when APT cannot simulate, because
     // that is when an interrupted dpkg run needs to be seen.
     let simulated = command(
@@ -547,8 +575,8 @@ pub async fn package_updates() -> ApiResult<Value> {
     };
     let security_count = updates.iter().filter(|u| u["security"] == true).count();
     let total = updates.len();
-    let (reboot_required, reboot_packages) = reboot_state(Path::new("/run"));
     Ok(json!({
+        "available": true,
         "updates": updates,
         "total": total,
         "security_count": security_count,

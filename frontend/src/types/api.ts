@@ -329,6 +329,7 @@ export interface PackageUpdate {
   security: boolean;
 }
 export interface PackageUpdates {
+  available?: boolean;
   updates: PackageUpdate[];
   total: number;
   security_count: number;

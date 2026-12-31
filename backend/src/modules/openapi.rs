@@ -297,7 +297,8 @@ fn component_schemas(operation_names: &[&str]) -> Value {
             "required": ["authentication", "helper_available"],
             "properties": {
                 "authentication": { "const": "linux" },
-                "helper_available": { "type": "boolean" }
+                "helper_available": { "type": "boolean" },
+                "admin_group": { "type": "string" }
             }
         }),
     );
@@ -312,7 +313,8 @@ fn component_schemas(operation_names: &[&str]) -> Value {
                 "can_administer": { "type": "boolean" },
                 "administrator": { "type": "boolean" },
                 "permissions": { "type": "array", "items": { "type": "string" } },
-                "csrf": { "type": "string" }
+                "csrf": { "type": "string" },
+                "admin_group": { "type": "string" }
             }
         }),
     );

@@ -6,9 +6,11 @@ import { Notice } from "../components/common";
 import { prefersAdministrative, rememberAdministrative } from "../app/access";
 export function AuthPage({
   helperAvailable = true,
+  adminGroup = "sudo",
   onSuccess,
 }: {
   helperAvailable?: boolean;
+  adminGroup?: string;
   onSuccess: () => void;
 }) {
   const [error, setError] = useState(""),
@@ -129,7 +131,8 @@ export function AuthPage({
               name="administrative"
               defaultChecked={prefersAdministrative()}
             />
-            Use administrative access if this account is in the sudo group
+            Use administrative access if this account is in the{" "}
+            <code>{adminGroup}</code> group
           </label>
           <Button disabled={busy} type="submit">
             {busy

@@ -18,6 +18,7 @@ export function rememberAdministrative(on: boolean) {
 /** Top-bar switch between limited and administrative access. */
 export function AccessSwitch() {
   const { auth, refresh } = useSession();
+  const adminGroup = auth.admin_group ?? "sudo";
   const passwordId = useId();
   const [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
@@ -82,7 +83,7 @@ export function AccessSwitch() {
         }
         description={
           auth.administrator
-            ? "You can change this server as a member of the sudo group. Return to limited access when you only need to look."
+            ? `You can change this server as a member of the ${adminGroup} group. Return to limited access when you only need to look.`
             : "Enter your password to make changes as a server administrator. LinuxPilot remembers this choice for your next sign-in."
         }
       >
@@ -106,8 +107,8 @@ export function AccessSwitch() {
             {!auth.can_administer && (
               <Notice>
                 {auth.username} was not a server administrator when signing in.
-                This works only if an administrator has added the account to the
-                sudo group since then.
+                This works only if an administrator has added the account to the{" "}
+                <code>{adminGroup}</code> group since then.
               </Notice>
             )}
             <label htmlFor={passwordId}>Password for {auth.username}</label>

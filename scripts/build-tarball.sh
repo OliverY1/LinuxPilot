@@ -87,14 +87,17 @@ fi
 install -d /usr/bin /usr/libexec/linuxpilot /usr/share/linuxpilot/web /usr/share/doc/linuxpilot /usr/share/man/man8 /etc/linuxpilot /etc/pam.d /usr/lib/systemd/system
 install -m 0755 "$src_dir/bin/linuxpilot" /usr/bin/linuxpilot
 install -m 0755 "$src_dir/libexec/linuxpilot-helper" /usr/libexec/linuxpilot/linuxpilot-helper
-rm -rf /usr/share/linuxpilot/web
-install -d /usr/share/linuxpilot/web
-cp -a "$src_dir/share/linuxpilot/web/." /usr/share/linuxpilot/web/
-install -m 0644 "$src_dir/share/linuxpilot/helper.toml.example" /usr/share/linuxpilot/helper.toml.example
-cp -a "$src_dir/share/doc/linuxpilot/." /usr/share/doc/linuxpilot/
-install -m 0644 "$src_dir/share/man/man8/linuxpilot.8.gz" /usr/share/man/man8/linuxpilot.8.gz
-install -m 0644 "$src_dir/systemd/linuxpilot.service" /usr/lib/systemd/system/linuxpilot.service
-install -m 0644 "$src_dir/systemd/linuxpilot-helper.service" /usr/lib/systemd/system/linuxpilot-helper.service
+rm -rf /usr/share/linuxpilot/web /usr/share/doc/linuxpilot
+install -d -o root -g root -m 0755 /usr/share/linuxpilot/web /usr/share/doc/linuxpilot
+cp -r "$src_dir/share/linuxpilot/web/." /usr/share/linuxpilot/web/
+install -o root -g root -m 0644 "$src_dir/share/linuxpilot/helper.toml.example" /usr/share/linuxpilot/helper.toml.example
+cp -r "$src_dir/share/doc/linuxpilot/." /usr/share/doc/linuxpilot/
+chown -R root:root /usr/share/linuxpilot /usr/share/doc/linuxpilot
+find /usr/share/linuxpilot /usr/share/doc/linuxpilot -type d -exec chmod 0755 {} +
+find /usr/share/linuxpilot /usr/share/doc/linuxpilot -type f -exec chmod 0644 {} +
+install -o root -g root -m 0644 "$src_dir/share/man/man8/linuxpilot.8.gz" /usr/share/man/man8/linuxpilot.8.gz
+install -o root -g root -m 0644 "$src_dir/systemd/linuxpilot.service" /usr/lib/systemd/system/linuxpilot.service
+install -o root -g root -m 0644 "$src_dir/systemd/linuxpilot-helper.service" /usr/lib/systemd/system/linuxpilot-helper.service
 
 if [[ ! -e /etc/linuxpilot/linuxpilot.toml ]]; then
     install -m 0644 "$src_dir/etc/linuxpilot/linuxpilot.toml" /etc/linuxpilot/linuxpilot.toml
@@ -118,8 +121,17 @@ install -d -o linuxpilot -g linuxpilot -m 0700 /srv/linuxpilot/files
 
 if [[ ! -e /etc/linuxpilot/helper.toml ]]; then
     pilot_uid=$(id -u linuxpilot)
-    admin_group=sudo
-    if ! getent group sudo >/dev/null && getent group wheel >/dev/null; then
+    is_debian_family=0
+    if [[ -r /etc/os-release ]] && grep -qiE '^(ID|ID_LIKE)=.*(debian|ubuntu|raspbian)' /etc/os-release; then
+        is_debian_family=1
+    fi
+    if [[ "$is_debian_family" -eq 1 ]] && getent group sudo >/dev/null; then
+        admin_group=sudo
+    elif getent group wheel >/dev/null; then
+        admin_group=wheel
+    elif getent group sudo >/dev/null; then
+        admin_group=sudo
+    else
         admin_group=wheel
     fi
     umask 077

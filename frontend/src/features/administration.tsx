@@ -287,8 +287,9 @@ export function Users() {
       <div className="section-toolbar">
         <Notice>
           These Linux accounts sign in to LinuxPilot. Server administrators
-          (members of the sudo group) can turn on administrative access.
-          Password hashes are never read or returned.
+          (members of the <code>{auth.admin_group ?? "sudo"}</code> group) can
+          turn on administrative access. Password hashes are never read or
+          returned.
         </Notice>
         <Allowed permission="users.create">
           <Button onClick={() => setCreate(true)}>
@@ -370,8 +371,8 @@ export function Users() {
                         : "Make server administrator",
                       target: u.name,
                       consequences: u.administrator
-                        ? `Remove ${u.name} from the sudo group. Their administrative access in LinuxPilot ends at once; sudo sessions already open on the server are not ended.`
-                        : `Add ${u.name} to the sudo group. They can then use sudo and turn on administrative access in LinuxPilot: full control of this server.`,
+                        ? `Remove ${u.name} from the ${auth.admin_group ?? "sudo"} group. Their administrative access in LinuxPilot ends at once; sudo sessions already open on the server are not ended.`
+                        : `Add ${u.name} to the ${auth.admin_group ?? "sudo"} group. They can then use sudo and turn on administrative access in LinuxPilot: full control of this server.`,
                     })
                   }
                 >

@@ -50,4 +50,9 @@ trap 'rm -rf "$tmp"' EXIT
 tar -xzf "$TARBALL" -C "$tmp" "${prefix}/install.sh" "${prefix}/uninstall.sh"
 bash -n "$tmp/${prefix}/install.sh"
 bash -n "$tmp/${prefix}/uninstall.sh"
-echo "Verified tarball layout, PAM templates, units, notices, and installer syntax."
+if grep -Fq "cp -a" "$tmp/${prefix}/install.sh"; then
+  echo "ERROR: install.sh must not use 'cp -a' (preserves unprivileged extractor UID/GID)." >&2
+  exit 1
+fi
+grep -Fq "chown -R root:root /usr/share/linuxpilot" "$tmp/${prefix}/install.sh"
+echo "Verified tarball layout, root ownership enforcement, PAM templates, units, notices, and installer syntax."

@@ -173,13 +173,19 @@ pub async fn create_backup(
     std::fs::create_dir_all(out_parent)?;
 
     let suffix = temp_suffix();
-    let snap_path = out_parent.join(format!(".linuxpilot-snap-{suffix}.db"));
-    let bundle_tmp = out_parent.join(format!(".linuxpilot-bundle-{suffix}.tmp"));
+    let stage_dir = out_parent.join(format!(".linuxpilot-stage-{suffix}"));
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&stage_dir)?;
+    }
+    std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700))?;
+    let snap_path = stage_dir.join("snapshot.db");
+    let bundle_tmp = stage_dir.join("bundle.tmp");
 
     let result = async {
-        // Pre-create snapshot file with strict 0600 permissions before VACUUM INTO?
-        // SQLite VACUUM INTO refuses an existing non-empty file, so remove if present
-        // and rely on process umask 0077 + explicit chmod 0600 immediately after.
+        // `stage_dir` is mode 0700, so even when the CLI runs under a shell
+        // `umask 0022`, no other local account can traverse into `stage_dir`
+        // while SQLite writes `snapshot.db` via `VACUUM INTO`.
         let _ = std::fs::remove_file(&snap_path);
 
         let src_opts = SqliteConnectOptions::new()
@@ -273,10 +279,7 @@ pub async fn create_backup(
     }
     .await;
 
-    let _ = std::fs::remove_file(&snap_path);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&bundle_tmp);
-    }
+    let _ = std::fs::remove_dir_all(&stage_dir);
     result
 }
 
@@ -342,13 +345,31 @@ pub async fn restore_backup(
         max_supported
     );
 
-    let stage_dir = if apply {
-        std::fs::create_dir_all(&config.data_dir)?;
-        config.data_dir.clone()
-    } else {
-        std::env::temp_dir()
+    let suffix = temp_suffix();
+    let stage_dir = {
+        use std::os::unix::fs::DirBuilderExt;
+        let create_private = |parent: &Path| -> std::io::Result<std::path::PathBuf> {
+            let candidate = parent.join(format!(".linuxpilot-restore-{suffix}"));
+            std::fs::DirBuilder::new().mode(0o700).create(&candidate)?;
+            std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o700))?;
+            Ok(candidate)
+        };
+        if apply {
+            std::fs::create_dir_all(&config.data_dir)?;
+            create_private(&config.data_dir)?
+        } else {
+            // Prefer staging `--verify-only` on disk under `data_dir` or alongside
+            // the backup file rather than filling a RAM-backed `/tmp` tmpfs.
+            let input_parent = input
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            create_private(&config.data_dir)
+                .or_else(|_| create_private(input_parent))
+                .or_else(|_| create_private(&std::env::temp_dir()))?
+        }
     };
-    let staged_db = stage_dir.join(format!(".linuxpilot-restore-{}.db", temp_suffix()));
+    let staged_db = stage_dir.join("restored.db");
 
     let outcome = async {
         // Stream DB bytes to staged 0600 file while verifying SHA-256.
@@ -446,9 +467,11 @@ pub async fn restore_backup(
         std::fs::set_permissions(&staged_db, std::fs::Permissions::from_mode(0o600))?;
 
         let live_db = config.data_dir.join("linuxpilot.db");
+        // Atomically replace `live_db` BEFORE removing old `-wal`/`-shm`
+        // sidecars so a failed rename never strips WAL frames from the old DB.
+        std::fs::rename(&staged_db, &live_db)?;
         let _ = std::fs::remove_file(format!("{}-wal", live_db.display()));
         let _ = std::fs::remove_file(format!("{}-shm", live_db.display()));
-        std::fs::rename(&staged_db, &live_db)?;
         if let Ok(dir) = File::open(&config.data_dir) {
             let _ = dir.sync_all();
         }
@@ -462,11 +485,7 @@ pub async fn restore_backup(
     }
     .await;
 
-    if !apply || outcome.is_err() {
-        let _ = std::fs::remove_file(&staged_db);
-        let _ = std::fs::remove_file(format!("{}-wal", staged_db.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", staged_db.display()));
-    }
+    let _ = std::fs::remove_dir_all(&stage_dir);
     outcome
 }
 

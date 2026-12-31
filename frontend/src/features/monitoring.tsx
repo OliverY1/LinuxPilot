@@ -75,8 +75,12 @@ export function Monitoring({
             1,
           ),
         ),
-        rx: h.networks.reduce((n, i) => n + i.received_per_second, 0),
-        tx: h.networks.reduce((n, i) => n + i.transmitted_per_second, 0),
+        rx: h.networks
+          .filter((i) => i.name !== "lo")
+          .reduce((n, i) => n + i.received_per_second, 0),
+        tx: h.networks
+          .filter((i) => i.name !== "lo")
+          .reduce((n, i) => n + i.transmitted_per_second, 0),
         load1: Number((h.load[0] ?? 0).toFixed(2)),
         load5: Number((h.load[1] ?? 0).toFixed(2)),
       })),
@@ -85,8 +89,9 @@ export function Monitoring({
 
   if (!metrics) return <Loading />;
   const m = metrics;
-  const rx = m.networks.reduce((n, i) => n + i.received_per_second, 0);
-  const tx = m.networks.reduce((n, i) => n + i.transmitted_per_second, 0);
+  const externalNets = m.networks.filter((i) => i.name !== "lo");
+  const rx = externalNets.reduce((n, i) => n + i.received_per_second, 0);
+  const tx = externalNets.reduce((n, i) => n + i.transmitted_per_second, 0);
   const cpuPeak = series.length
     ? Math.max(...series.map((p) => p.cpu))
     : m.cpu_percent;

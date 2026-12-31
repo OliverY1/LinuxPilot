@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a deterministic CycloneDX 1.5 JSON SBOM from Cargo.lock and frontend/package-lock.json."""
+"""Generate a deterministic CycloneDX 1.5 JSON SBOM for shipped Linux runtime dependencies."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tomllib
 from urllib.parse import quote
 
@@ -19,13 +21,73 @@ def workspace_version() -> str:
     return cargo["workspace"]["package"]["version"]
 
 
+def linux_target() -> str:
+    if shutil.which("rustc"):
+        out = subprocess.run(
+            ["rustc", "-vV"], check=True, capture_output=True, text=True
+        ).stdout
+        for line in out.splitlines():
+            if line.startswith("host:"):
+                host = line.split(":", 1)[1].strip()
+                if "linux" in host:
+                    return host
+    return "x86_64-unknown-linux-gnu"
+
+
+def shipped_cargo_keys() -> set[tuple[str, str]] | None:
+    if not shutil.which("cargo"):
+        return None
+    meta = json.loads(
+        subprocess.run(
+            [
+                "cargo",
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--filter-platform",
+                linux_target(),
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    packages = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    members = set(meta["workspace_members"])
+
+    def is_proc_macro(pkg: dict) -> bool:
+        return bool(pkg["targets"]) and all(
+            "proc-macro" in t["kind"] for t in pkg["targets"]
+        )
+
+    shipped: set[str] = set()
+    pending = list(members)
+    while pending:
+        current = pending.pop()
+        for dep in nodes[current]["deps"]:
+            normal = any(k["kind"] is None for k in dep["dep_kinds"])
+            pkg = packages[dep["pkg"]]
+            if not normal or is_proc_macro(pkg) or dep["pkg"] in shipped:
+                continue
+            shipped.add(dep["pkg"])
+            pending.append(dep["pkg"])
+
+    return {(packages[pid]["name"], packages[pid]["version"]) for pid in shipped - members}
+
+
 def cargo_components() -> list[dict]:
     lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+    allowed = shipped_cargo_keys()
     items = []
     for pkg in lock.get("package", []):
         name = pkg["name"]
         version = pkg["version"]
         if pkg.get("source") is None:
+            continue
+        if allowed is not None and (name, version) not in allowed:
             continue
         purl = f"pkg:cargo/{quote(name, safe='')}@{quote(version, safe='')}"
         comp: dict = {
@@ -48,10 +110,12 @@ def npm_components() -> list[dict]:
     for path, meta in sorted(lock.get("packages", {}).items()):
         if not path or not path.startswith("node_modules/"):
             continue
+        # Exclude build/test-only devDependencies that never ship in the web bundle.
+        if meta.get("dev") or meta.get("devOptional"):
+            continue
         version = meta.get("version")
         if not version:
             continue
-        # Extract package name after last node_modules/ segment (handles scoped @org/pkg).
         raw_name = path.rsplit("node_modules/", 1)[-1]
         if (raw_name, version) in seen:
             continue
@@ -68,8 +132,6 @@ def npm_components() -> list[dict]:
             "purl": purl,
             "bom-ref": purl,
         }
-        if meta.get("dev"):
-            comp["scope"] = "optional"
         items.append(comp)
     return items
 
@@ -97,7 +159,7 @@ def build_sbom() -> dict:
                 "name": "linuxpilot",
                 "version": version,
                 "licenses": [{"license": {"id": "MIT"}}],
-                "purl": f"pkg:deb/debian/linuxpilot@{quote(version, safe='')}",
+                "purl": f"pkg:generic/linuxpilot@{quote(version, safe='')}",
             },
         },
         "components": components,
@@ -114,7 +176,7 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
     print(
-        f"Wrote CycloneDX 1.5 SBOM to {out_path} ({len(sbom['components'])} components, version {sbom['metadata']['component']['version']})."
+        f"Wrote CycloneDX 1.5 SBOM to {out_path} ({len(sbom['components'])} runtime components, version {sbom['metadata']['component']['version']})."
     )
     return 0
 

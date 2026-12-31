@@ -35,9 +35,12 @@ linuxpilot (1.0.1) unstable; urgency=medium
     systemd Linux server families: RHEL/Rocky/AlmaLinux/Fedora EL9 .rpm
     (x86_64/aarch64, glibc 2.34 floor, static RPM repo), openSUSE/SLES .rpm
     (x86_64/aarch64), Arch Linux .pkg.tar.zst + PKGBUILD, universal glibc 2.34
-    systemd .tar.gz installer, and upgrade zbus to 6.9.0 (RUSTSEC-2026-0724).
+    systemd .tar.gz installer with enforced root ownership, runtime-filtered
+    CycloneDX 1.5 SBOM, 0700 backup/restore staging, dynamic sudo/wheel admin
+    group UI, graceful non-APT degradation, and zbus 6.11.1 (RUSTSEC-2026-0724,
+    RUSTSEC-2026-0740).
 
- -- Oliver Youness <OliverY1@users.noreply.github.com>  Mon, 28 Dec 2026 22:30:00 +0100
+ -- Oliver Youness <OliverY1@users.noreply.github.com>  Thu, 31 Dec 2026 12:40:00 +0100
 
 linuxpilot (1.0.0) unstable; urgency=medium
 

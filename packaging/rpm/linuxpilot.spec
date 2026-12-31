@@ -14,7 +14,9 @@ URL:            https://github.com/OliverY1/LinuxPilot
 
 Requires:       systemd >= 249
 Requires:       pam
+Requires:       util-linux
 %if "%{distro}" == "suse"
+Requires:       util-linux-systemd
 Requires:       iproute2
 Requires:       shadow
 Requires(pre):  shadow

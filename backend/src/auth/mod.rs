@@ -292,13 +292,29 @@ fn authentication_result(response: HelperResponse) -> ApiResult<AuthenticationRe
             )
         })
 }
-pub async fn status(State(s): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(
-        json!({"authentication":"linux","helper_available":helper::available(&s).await}),
-    ))
+async fn primary_admin_group(s: &AppState) -> String {
+    helper::admin_groups(s)
+        .await
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "sudo".into())
 }
-pub async fn me(auth: Auth) -> Json<Auth> {
-    Json(auth)
+pub async fn status(State(s): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    let (helper_available, admin_group) =
+        tokio::join!(helper::available(&s), primary_admin_group(&s));
+    Ok(Json(json!({
+        "authentication": "linux",
+        "helper_available": helper_available,
+        "admin_group": admin_group,
+    })))
+}
+pub async fn me(State(s): State<AppState>, auth: Auth) -> Json<serde_json::Value> {
+    let admin_group = primary_admin_group(&s).await;
+    let mut val = serde_json::to_value(&auth).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("admin_group".into(), json!(admin_group));
+    }
+    Json(val)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1519,15 +1519,16 @@ export function Files({ permissions = false }: { permissions?: boolean }) {
                         Browsing <code>Home ({auth.username})</code> requires
                         server administrator access, and{" "}
                         <code>{auth.username}</code> is not a member of the{" "}
-                        <code>sudo</code> group. You can still browse{" "}
-                        <strong>Managed files</strong> if permitted.
+                        <code>{auth.admin_group ?? "sudo"}</code> group. You can
+                        still browse <strong>Managed files</strong> if
+                        permitted.
                       </>
                     ) : (
                       <>
                         Browsing server files requires administrator access, and{" "}
                         <code>{auth.username}</code> is not a member of the{" "}
-                        <code>sudo</code> group. Ask a server administrator to
-                        grant access if needed.
+                        <code>{auth.admin_group ?? "sudo"}</code> group. Ask a
+                        server administrator to grant access if needed.
                       </>
                     )}
                   </p>

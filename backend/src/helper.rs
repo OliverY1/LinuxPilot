@@ -45,14 +45,38 @@ pub async fn available(s: &AppState) -> bool {
         Err(_) => false,
     }
 }
-/// The helper's administrator groups, or Debian's `sudo` when it is unreachable.
+/// Fallback OS administrator group when the helper cannot be reached (`sudo` on
+/// Debian/Ubuntu/Raspbian, `wheel` on RHEL/Fedora/openSUSE/Arch when present).
+pub fn fallback_admin_groups() -> Vec<String> {
+    let os_rel = std::fs::read_to_string("/etc/os-release")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_debian =
+        os_rel.contains("debian") || os_rel.contains("ubuntu") || os_rel.contains("raspbian");
+    let groups_raw = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let has_group = |want: &str| {
+        groups_raw
+            .lines()
+            .any(|l| l.split(':').next() == Some(want))
+    };
+    if is_debian && has_group("sudo") {
+        vec!["sudo".into()]
+    } else if has_group("wheel") {
+        vec!["wheel".into()]
+    } else {
+        vec!["sudo".into()]
+    }
+}
+/// The helper's administrator groups, or the host's default (`sudo` / `wheel`)
+/// when the helper is unreachable.
 pub async fn admin_groups(s: &AppState) -> Vec<String> {
     call(s, HelperRequest::Status)
         .await
         .ok()
         .and_then(|r| r.data)
-        .and_then(|d| serde_json::from_value(d["admin_groups"].clone()).ok())
-        .unwrap_or_else(|| vec!["sudo".into()])
+        .and_then(|d| serde_json::from_value::<Vec<String>>(d["admin_groups"].clone()).ok())
+        .filter(|g| !g.is_empty())
+        .unwrap_or_else(fallback_admin_groups)
 }
 /// Whether the helper policy allows package transactions. False when the
 /// helper cannot be reached.

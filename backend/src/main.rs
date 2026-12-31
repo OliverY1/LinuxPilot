@@ -268,6 +268,9 @@ async fn main() -> anyhow::Result<()> {
             unsafe {
                 libc::umask(0o077);
             }
+            unsafe {
+                libc::umask(0o077);
+            }
             let mut config_file: Option<std::path::PathBuf> = None;
             let mut input: Option<std::path::PathBuf> = None;
             let mut verify_only = false;

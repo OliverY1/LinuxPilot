@@ -294,9 +294,12 @@ export function Packages() {
   const installed = useQuery({
     queryKey: ["packages", applied],
     queryFn: () =>
-      api<{ packages: RecordValue[]; total: number; limit: number }>(
-        `/packages?q=${encodeURIComponent(applied)}`,
-      ),
+      api<{
+        available?: boolean;
+        packages: RecordValue[];
+        total: number;
+        limit: number;
+      }>(`/packages?q=${encodeURIComponent(applied)}`),
     retry: false,
   });
   const status = useQuery({
@@ -478,17 +481,27 @@ export function Packages() {
             packages.
           </p>
         )}
-        {canManage && status.data && !managed && (
-          <Notice>
-            Package changes are turned off on this server (
-            <code>package_management</code> in the helper policy), or the helper
-            is not running.
-          </Notice>
-        )}
+        {canManage &&
+          status.data &&
+          status.data.available !== false &&
+          !managed && (
+            <Notice>
+              Package changes are turned off on this server (
+              <code>package_management</code> in the helper policy), or the
+              helper is not running.
+            </Notice>
+          )}
         {status.isPending ? (
           <p className="muted">Checking the package lists…</p>
         ) : status.error ? (
           <Failure error={status.error} retry={() => void status.refetch()} />
+        ) : status.data.available === false ? (
+          <Notice>
+            APT package management (<code>/usr/bin/apt-get</code>) is not
+            installed on this distribution. Use your distribution&apos;s package
+            manager (for example <code>dnf</code>, <code>zypper</code>, or{" "}
+            <code>pacman</code>) over SSH or in the Terminal.
+          </Notice>
         ) : (
           <>
             {status.data.interrupted && (
@@ -954,6 +967,11 @@ export function Packages() {
           error={installed.error}
           retry={() => void installed.refetch()}
         />
+      ) : installed.data.available === false ? (
+        <Notice>
+          <code>/usr/bin/dpkg-query</code> is not installed on this
+          distribution; Debian package inventory is unavailable.
+        </Notice>
       ) : (
         <>
           <p className="muted">

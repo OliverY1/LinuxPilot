@@ -281,13 +281,15 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                 <strong>Software updates</strong>
                 <span className="muted">
                   {updates.data
-                    ? updates.data.interrupted
-                      ? "Interrupted dpkg/APT state needs recovery"
-                      : updates.data.error
-                        ? updates.data.error
-                        : updates.data.total === 0
-                          ? "All installed packages are up to date"
-                          : `${updates.data.total} upgradable (${updates.data.security_count} security)`
+                    ? updates.data.available === false
+                      ? "APT is not installed on this distribution"
+                      : updates.data.interrupted
+                        ? "Interrupted dpkg/APT state needs recovery"
+                        : updates.data.error
+                          ? updates.data.error
+                          : updates.data.total === 0
+                            ? "All installed packages are up to date"
+                            : `${updates.data.total} upgradable (${updates.data.security_count} security)`
                     : "Checking APT lists…"}
                 </span>
               </div>
@@ -295,22 +297,26 @@ export function Overview({ metrics }: { metrics: Metrics | null | undefined }) {
                 {updates.data && (
                   <Badge
                     tone={
-                      updates.data.security_count > 0 ||
-                      updates.data.interrupted ||
-                      Boolean(updates.data.error)
-                        ? "warn"
-                        : updates.data.total === 0
-                          ? "good"
-                          : "neutral"
+                      updates.data.available === false
+                        ? "neutral"
+                        : updates.data.security_count > 0 ||
+                            updates.data.interrupted ||
+                            Boolean(updates.data.error)
+                          ? "warn"
+                          : updates.data.total === 0
+                            ? "good"
+                            : "neutral"
                     }
                   >
-                    {updates.data.interrupted
-                      ? "Interrupted"
-                      : updates.data.error
-                        ? "Unavailable"
-                        : updates.data.total === 0
-                          ? "Up to date"
-                          : `${updates.data.total} pending`}
+                    {updates.data.available === false
+                      ? "Not applicable"
+                      : updates.data.interrupted
+                        ? "Interrupted"
+                        : updates.data.error
+                          ? "Unavailable"
+                          : updates.data.total === 0
+                            ? "Up to date"
+                            : `${updates.data.total} pending`}
                   </Badge>
                 )}
                 <Link className="inline-link" to="/packages">

@@ -135,8 +135,8 @@ export function Scheduler() {
       );
       return;
     }
-    const args =
-      editing.argsText.length === 0 ? [] : editing.argsText.split("\n");
+    const trimmedArgs = editing.argsText.replace(/[\r\n]+$/, "");
+    const args = trimmedArgs.length === 0 ? [] : trimmedArgs.split(/\r?\n/);
     const working_dir = spec.working_dir?.trim() || null;
 
     setSaving(true);
@@ -458,6 +458,12 @@ export function Scheduler() {
                     </option>
                   ))}
                 </select>
+                {!users.isPending && regularUsers.length === 0 && (
+                  <small>
+                    No regular non-root Linux accounts exist yet. Create one on
+                    the <Link to="/users">Users</Link> page first.
+                  </small>
+                )}
               </label>
             </div>
 

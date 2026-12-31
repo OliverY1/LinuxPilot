@@ -230,7 +230,8 @@ export function Terminal() {
           <>
             Browser terminal sessions require server administrator access. Your
             Linux account (<code>{auth.username}</code>) is not a member of the{" "}
-            <code>sudo</code> group and cannot turn on administrative access.
+            <code>{auth.admin_group ?? "sudo"}</code> group and cannot turn on
+            administrative access.
           </>
         )}
       </Notice>

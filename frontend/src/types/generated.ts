@@ -7,10 +7,12 @@ export interface HealthzResponse {
   version: string;
 }
 export interface AuthStatus {
+  admin_group?: string;
   authentication: "linux";
   helper_available: boolean;
 }
 export interface Auth {
+  admin_group?: string;
   administrator: boolean;
   can_administer: boolean;
   csrf: string;

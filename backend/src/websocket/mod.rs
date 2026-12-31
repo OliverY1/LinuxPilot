@@ -19,6 +19,12 @@ use tokio::{
     process::Command,
 };
 const MAX_WS_LINE_BYTES: usize = 128 * 1024;
+fn revalidation_interval() -> tokio::time::Interval {
+    let period = std::time::Duration::from_secs(5);
+    let mut iv = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    iv
+}
 async fn read_line_bounded<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
@@ -68,7 +74,7 @@ pub async fn metrics(
     Ok(ws.max_message_size(4096).max_frame_size(4096).on_upgrade(move |mut socket|async move {
         let _permit=permit;
         let mut rx=s.metrics_tx.subscribe();
-        let mut validation=tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut validation=revalidation_interval();
         loop {tokio::select! {
             _=validation.tick()=>{if auth::from_hash(&s,&auth.session_hash).await.and_then(|a|a.require("system.read")).is_err() {let _=socket.send(Message::Close(None)).await;break;}},
             message=rx.recv()=>match message {
@@ -152,7 +158,7 @@ pub async fn logs(
                 return;
             };
             let mut reader = BufReader::new(stdout);
-            let mut validation = tokio::time::interval(std::time::Duration::from_secs(5));
+            let mut validation = revalidation_interval();
             loop {
                 tokio::select! {
                     _ = validation.tick() => {
@@ -279,7 +285,7 @@ pub async fn jobs(
                 .as_ref()
                 .is_none_or(|(_, job)| job.actor != auth.username);
             let target_id = filter_job_id.map(|(id, _)| id);
-            let mut validation = tokio::time::interval(std::time::Duration::from_secs(5));
+            let mut validation = revalidation_interval();
             loop {
                 tokio::select! {
                     _ = validation.tick() => {
@@ -450,7 +456,7 @@ pub async fn terminal(
                 .audit(Some(&auth.username), "terminal.open", &auth.username, "ok")
                 .await;
 
-            let mut validation = tokio::time::interval(std::time::Duration::from_secs(5));
+            let mut validation = revalidation_interval();
             loop {
                 tokio::select! {
                     _ = validation.tick() => {

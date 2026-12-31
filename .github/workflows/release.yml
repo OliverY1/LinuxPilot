@@ -84,29 +84,32 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    container:
-      image: rockylinux:9
     steps:
       - uses: actions/checkout@v7
-      - name: Install RHEL/Rocky/Alma/Fedora build dependencies (glibc 2.34 floor)
+      - name: Build & verify EL9 RPM and universal Linux tarball in Rocky Linux 9 (glibc 2.34 floor)
         run: |
-          dnf install -y --setopt=install_weak_deps=False \
-            ca-certificates gcc make pkgconf-pkg-config pam-devel \
-            rpm-build git python3 xz tar gzip findutils
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          ARCH=$(uname -m)
-          NODE_ARCH=$([ "$ARCH" = "aarch64" ] && echo "arm64" || echo "x64")
-          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
-      - run: npm ci --prefix frontend && npm run build --prefix frontend
-      - run: cargo build --release --workspace --locked
-      - run: scripts/build-rpm.sh --distro el9
-      - name: Verify EL9 RPM size budget, glibc 2.34 floor, and contents
-        run: scripts/verify-rpm.sh
-      - name: Build & verify universal Linux systemd tarball (glibc 2.34 floor)
-        run: |
-          scripts/build-tarball.sh
-          scripts/verify-tarball.sh
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            rockylinux:9 bash -c '
+              set -euo pipefail
+              export PATH="/usr/local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+              dnf install -y --setopt=install_weak_deps=False \
+                ca-certificates gcc make pkgconf-pkg-config pam-devel \
+                rpm-build git python3 xz tar gzip findutils
+              curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+              ARCH=$(uname -m)
+              NODE_ARCH=$([ "$ARCH" = "aarch64" ] && echo "arm64" || echo "x64")
+              curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+              npm ci --prefix frontend && npm run build --prefix frontend
+              cargo build --release --workspace --locked
+              scripts/build-rpm.sh --distro el9
+              scripts/verify-rpm.sh
+              scripts/build-tarball.sh
+              scripts/verify-tarball.sh
+              chown -R "$(stat -c "%u:%g" /work)" /work/target/packages
+            '
       - uses: actions/upload-artifact@v7
         with:
           name: release-el9-${{ matrix.runner }}
@@ -120,28 +123,32 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    container:
-      image: opensuse/leap:15.6
     steps:
       - uses: actions/checkout@v7
-      - name: Install openSUSE/SLES build dependencies (glibc 2.38 floor)
+      - name: Build & verify openSUSE/SLES RPM in openSUSE Leap 15.6 (glibc 2.38 floor)
         run: |
-          zypper --non-interactive refresh
-          zypper --non-interactive install --no-recommends \
-            ca-certificates curl gcc make pkg-config pam-devel \
-            rpm-build git-core python311 xz tar gzip findutils
-          ln -sf /usr/bin/python3.11 /usr/local/bin/python3
-          echo "/usr/local/bin" >> "$GITHUB_PATH"
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          ARCH=$(uname -m)
-          NODE_ARCH=$([ "$ARCH" = "aarch64" ] && echo "arm64" || echo "x64")
-          curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
-      - run: npm ci --prefix frontend && npm run build --prefix frontend
-      - run: cargo build --release --workspace --locked
-      - run: scripts/build-rpm.sh --distro suse
-      - name: Verify openSUSE/SLES RPM size budget, glibc 2.38 floor, and contents
-        run: scripts/verify-rpm.sh
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            opensuse/leap:15.6 bash -c '
+              set -euo pipefail
+              export PATH="/usr/local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+              zypper --non-interactive refresh
+              zypper --non-interactive install --no-recommends \
+                ca-certificates curl gcc make pkg-config pam-devel \
+                rpm-build git-core python311 xz tar gzip findutils
+              ln -sf /usr/bin/python3.11 /usr/local/bin/python3
+              curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+              ARCH=$(uname -m)
+              NODE_ARCH=$([ "$ARCH" = "aarch64" ] && echo "arm64" || echo "x64")
+              curl -fsSL "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-${NODE_ARCH}.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+              npm ci --prefix frontend && npm run build --prefix frontend
+              cargo build --release --workspace --locked
+              scripts/build-rpm.sh --distro suse
+              scripts/verify-rpm.sh
+              chown -R "$(stat -c "%u:%g" /work)" /work/target/packages
+            '
       - uses: actions/upload-artifact@v7
         with:
           name: release-suse-${{ matrix.runner }}

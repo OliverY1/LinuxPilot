@@ -490,7 +490,7 @@ export function Settings() {
         <p className="muted">
           UID {auth.uid}.{" "}
           {auth.can_administer
-            ? "This account is a server administrator (a member of the sudo group). Turn administrative access on or off from the top bar."
+            ? `This account is a server administrator (a member of the ${auth.admin_group ?? "sudo"} group). Turn administrative access on or off from the top bar.`
             : "This account is not a server administrator. An administrator can grant that on the Users page."}{" "}
           Change your password with <code>passwd</code> over SSH or on the
           console; LinuxPilot uses the operating system&apos;s accounts.
